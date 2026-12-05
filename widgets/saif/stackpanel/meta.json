@@ -1,0 +1,7 @@
+{
+  "name": "Stack Panel",
+  "category": "weather",
+  "description": "Weather, the time there, sunset and one more number, in one card",
+  "api_version": 3,
+  "version": 1
+}

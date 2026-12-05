@@ -1,0 +1,7 @@
+{
+  "name": "Timer Panel",
+  "category": "productivity",
+  "description": "A countdown and a ring you start and stop from the card",
+  "api_version": 3,
+  "version": 1
+}
