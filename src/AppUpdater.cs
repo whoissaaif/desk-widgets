@@ -22,11 +22,18 @@ namespace DeskWidgets
         {
             ThreadPool.QueueUserWorkItem(delegate
             {
-                if (FindUpdate())
+                // No network, or a name that does not resolve yet because the PC has only just
+                // started: there is no update to report and nothing to do about it. The catch is
+                // what makes that harmless -- an exception let out of a pool thread takes the whole
+                // app down, so a check that found no network crashed the app a few seconds after
+                // launch, and only on the runs where the network was not up yet.
+                try
                 {
+                    if (!FindUpdate()) return;
                     string ver = foundVersion, notes = foundNotes, url = foundUrl;
                     App.RunOnUi(delegate { ShowUpdateDialog(ver, notes, url); });
                 }
+                catch (Exception) { } // tried again at the next launch
             });
         }
 
