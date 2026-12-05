@@ -980,6 +980,7 @@ namespace DeskWidgets
             sidebar.BackColor = Theme.SidebarBg;
             Theme.ApplyToWindow(Handle);
             Theme.ApplyToScrollbars(content.Handle);
+            content.ApplyScrollbarTheme();
             settingsAppearanceLabel.ForeColor = Theme.Label2;
             settingsBackupLabel.ForeColor = Theme.Label2;
             updateLabel.ForeColor = Theme.Label;

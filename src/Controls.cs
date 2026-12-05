@@ -111,6 +111,7 @@ namespace DeskWidgets
         volatile int run;    // which frame thread is the current one; any other exits
         int framePosted;     // 1 while a step is waiting on the UI thread, so they never pile up
         int contentHeight;
+        readonly VScrollBar bar;
 
         const float Omega = 16f; // the spring's natural frequency; critically damped
 
@@ -125,6 +126,55 @@ namespace DeskWidgets
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
             viewport = new Panel();
             base.Controls.Add(viewport);
+            // Windows draws the scrollbar (17.1), in its light or dark style. It sits over the
+            // page's right-hand padding, which is wider than the bar, so it hides nothing the page
+            // draws and the grid does not reflow when it comes and goes. It shows only while there
+            // is somewhere to scroll.
+            bar = new VScrollBar { Dock = DockStyle.Right, Visible = false, TabStop = false };
+            bar.HandleCreated += delegate { Theme.ApplyToScrollbars(bar.Handle); };
+            bar.Scroll += OnBarScroll;
+            base.Controls.Add(bar);
+            bar.BringToFront(); // the viewport is as wide as the panel, so the bar must sit over it
+        }
+
+        // The scrollbar follows the Windows light/dark choice with the rest of the chrome.
+        public void ApplyScrollbarTheme()
+        {
+            if (bar.IsHandleCreated) Theme.ApplyToScrollbars(bar.Handle);
+        }
+
+        // Keeps the bar's range, thumb size and position in step with the page. Setting Value
+        // raises ValueChanged, never Scroll, so this cannot feed back into OnBarScroll.
+        void SyncBar()
+        {
+            bool need = MaxScroll > 0;
+            if (bar.Visible != need) bar.Visible = need;
+            if (!need) return;
+            int page = Math.Max(1, ClientSize.Height);
+            if (bar.LargeChange != page) bar.LargeChange = page;
+            if (bar.SmallChange != WidgetWindow.Px(60)) bar.SmallChange = WidgetWindow.Px(60);
+            int max = Math.Max(page, contentHeight) - 1;
+            if (bar.Maximum != max) bar.Maximum = max;
+            // WinForms stops Value at Maximum - LargeChange + 1, which is exactly MaxScroll.
+            int v = (int)Math.Round(offset);
+            v = Math.Max(bar.Minimum, Math.Min(v, bar.Maximum - bar.LargeChange + 1));
+            if (bar.Value != v) bar.Value = v;
+        }
+
+        void OnBarScroll(object sender, ScrollEventArgs e)
+        {
+            if (e.Type == ScrollEventType.EndScroll) return;
+            if (e.Type == ScrollEventType.ThumbTrack || e.Type == ScrollEventType.ThumbPosition)
+            {
+                // A dragged thumb tracks the pointer: the page goes where it is, with no easing
+                // behind it, or the page would lag the thumb the whole way down.
+                StopAnimating();
+                target = Math.Max(0, Math.Min(e.NewValue, MaxScroll));
+                offset = target;
+                velocity = 0;
+                Apply();
+            }
+            else ScrollTo(e.NewValue); // arrows and the track ease, the way the wheel does
         }
 
         public new ControlCollection Controls { get { return viewport.Controls; } }
@@ -156,12 +206,14 @@ namespace DeskWidgets
             target = Math.Max(0, Math.Min(target, MaxScroll));
             offset = Math.Max(0, Math.Min(offset, MaxScroll));
             viewport.Top = -(int)Math.Round(offset);
+            SyncBar();
         }
 
         // Moves the page to offset and paints what that uncovered, now.
         void Apply()
         {
             int top = -(int)Math.Round(offset);
+            SyncBar();
             if (viewport.Top == top) return;
             viewport.Top = top;
             if (IsHandleCreated) RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, RDW_UPDATENOW | RDW_ALLCHILDREN);
