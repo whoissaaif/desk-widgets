@@ -27,7 +27,7 @@ public sealed class GaugeClock : CardWidget
     const float ROuter = 114, RMajor = 99, RMinor = 107, RNumber = 90;
     const float RSpokeIn = 13, RSpokeOut = 84;
     const float NeedleAngle = 125;              // where the needle points, always
-    const float NeedleBack = 5, NeedleTip = 59, AccentFrom = 19, AccentTo = 50;
+    const float NeedleBack = 1.5f, NeedleTip = 59, AccentFrom = 17, AccentTo = 50;
     const float HubR = 5.25f, Inset = 11, PillH = 22, Pad = 7.5f, DotR = 2;
 
     sealed class Look
@@ -37,8 +37,8 @@ public sealed class GaugeClock : CardWidget
 
     static readonly Look WhiteLook = new Look
     {
-        Card = Rgb(0xF4F4F6), Glow = Color.FromArgb(150, 255, 255, 255), Mark = Rgb(0xDBDAE0),
-        Spoke = Rgb(0xE3E2E7), Number = Rgb(0xB5B4BB), Needle = Color.White, Hub = Color.White,
+        Card = Rgb(0xDBDAE0), Glow = Color.FromArgb(165, 255, 255, 255), Mark = Rgb(0xC3C2CB),
+        Spoke = Rgb(0xD1D0D8), Number = Rgb(0xACABB5), Needle = Color.White, Hub = Color.White,
         Pill = Color.FromArgb(235, 255, 255, 255), PillInk = Rgb(0x1D1D1F), Dot = Rgb(0xFF9500)
     };
 
@@ -358,7 +358,7 @@ public sealed class GaugeClock : CardWidget
         // a wide, barely-there line stand in for a soft shadow, which GDI+ has no filter for.
         for (int pass = 2; pass >= 1; pass--)
         {
-            using (var shade = new Pen(Color.FromArgb(13, 0, 0, 0), (4.2f + pass * 1.5f) * unit))
+            using (var shade = new Pen(Color.FromArgb(13, 0, 0, 0), (2.9f + pass * 1.4f) * unit))
             {
                 shade.StartCap = LineCap.Round; shade.EndCap = LineCap.Round;
                 g.DrawLine(shade, pass * 0.25f * unit, NeedleBack * unit,
@@ -366,8 +366,8 @@ public sealed class GaugeClock : CardWidget
             }
         }
 
-        using (var shaft = new Pen(IsVibrant ? Color.White : look.Needle, 4.2f * unit))
-        using (var tip = new Pen(Accent, 4.2f * unit))
+        using (var shaft = new Pen(IsVibrant ? Color.White : look.Needle, 2.9f * unit))
+        using (var tip = new Pen(Accent, 2.9f * unit))
         {
             shaft.StartCap = LineCap.Round; shaft.EndCap = LineCap.Round;
             tip.StartCap = LineCap.Round; tip.EndCap = LineCap.Round;
@@ -403,7 +403,8 @@ public sealed class GaugeClock : CardWidget
 
         float bx = ox + (Design - Inset) * unit - h;
         FillRound(g, pill, new RectangleF(bx, y, h, h), r);
-        Label(g, now.Hour < 12 ? "A" : "P", letter, ink, bx, y + (h - letter.GetHeight()) / 2, h, StringAlignment.Center);
+        Label(g, now.Hour < 12 ? "A" : "P", letter, ink, bx + h / 2, y + (h - letter.GetHeight()) / 2,
+            h, StringAlignment.Center);
     }
 
     // Type is cached by size, so a drag only ever asks for whole and half points.
