@@ -3,5 +3,5 @@
   "category": "clocks",
   "description": "A clock whose dial turns behind frosted glass while the needle stays put",
   "api_version": 3,
-  "version": 1
+  "version": 2
 }
