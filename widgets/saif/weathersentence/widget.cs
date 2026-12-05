@@ -469,15 +469,20 @@ public sealed class WeatherSentence : CardWidget
         bool live = IsHandleCreated;
         List<Word> words = Sentence(data ?? (live ? null : Sample()), live);
 
-        float margin = P(16);
+        // Margin and type both follow the card rather than the screen, so a card dragged bigger
+        // holds a bigger sentence instead of more empty space. At the stock 170 pt size this is
+        // Apple's 16 pt margin and type that tops out around 30 pt.
+        float margin = Math.Max(P(10), Math.Min(W, H) * 0.094f);
         float maxW = W - margin * 2, maxH = H - margin * 2;
 
         // The sentence is set as large as it can be and still fit: a short one fills the card in
-        // three big lines, a long one settles into five smaller ones.
+        // three big lines, a long one settles into five smaller ones. The ceiling is whatever two
+        // lines of that size would need, which is as large as any sentence can usefully be.
+        float cap = (float)Math.Floor(Math.Max(14, Math.Min(96, maxH / Zoom / 2.34)));
         Font font = null;
         List<List<Word>> lines = null;
         float lineH = 0;
-        for (float pt = 30; pt >= 11; pt -= 1)
+        for (float pt = cap; pt >= 11; pt -= 1)
         {
             Font f = F(pt, "semibold");
             float h = P(pt * 1.17f);
@@ -495,12 +500,13 @@ public sealed class WeatherSentence : CardWidget
         float em = font.Size;
         float top = (H - lines.Count * lineH) / 2;
 
-        // With no card the sentence sits straight on the wallpaper, so it carries a soft shadow
-        // the other way round from the ink: that is what keeps white readable on a pale photo.
-        if (plain)
+        // White ink sits straight on the wallpaper, so it carries a soft dark shadow: that is what
+        // keeps it readable on a pale photo. Black ink gets none — a light halo behind black type
+        // reads as a printing fault, and black is the face you pick for a light wallpaper anyway.
+        if (plain && white)
         {
             float off = Math.Max(1f, em * 0.055f);
-            Color shade = white ? Color.FromArgb(90, 0, 0, 0) : Color.FromArgb(110, 255, 255, 255);
+            Color shade = Color.FromArgb(90, 0, 0, 0);
             Paint(g, lines, font, em, shade, shade, margin + off, top + off, lineH, maxW);
         }
         Paint(g, lines, font, em, ink, soft, margin, top, lineH, maxW);
