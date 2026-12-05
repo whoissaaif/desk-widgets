@@ -862,9 +862,24 @@ namespace DeskWidgets
                     {
                         var pictures = Community.FetchPreviews(kept, true);
                         foreach (var l in kept) if (pictures[l] != null) pictured.Add(ExploreKey(l));
+                        // A fresh list means the gallery has nothing newer to say, so it isn't asked
+                        // again. Pictures are cached on their own, though: the ones the disk didn't
+                        // have are still fetched, or a download that failed once would leave those
+                        // cards saying "No Preview" for as long as the app ran.
                         bool fresh = Community.ExploreFresh;
-                        App.RunOnUi(delegate { ShowExplore(kept, pictures, fresh); });
-                        if (fresh) return;
+                        List<Community.Listing> missing = fresh
+                            ? kept.Where(l => !pictured.Contains(ExploreKey(l))).ToList() : null;
+                        bool settled = fresh && missing.Count == 0;
+                        App.RunOnUi(delegate { ShowExplore(kept, pictures, settled); });
+                        if (settled) return;
+                        if (fresh)
+                        {
+                            var late = new Dictionary<Community.Listing, Bitmap>();
+                            try { late = Community.FetchPreviews(missing, false); }
+                            catch (Exception) { }
+                            App.RunOnUi(delegate { ShowExplore(kept, late, true); });
+                            return;
+                        }
                     }
                 }
                 List<Community.Listing> list = null;
