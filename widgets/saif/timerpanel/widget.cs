@@ -151,6 +151,24 @@ public sealed class TimerPanel : CardWidget
     // 146 pt square tile on the right holding the ring.
     RectangleF R(float x, float y, float w, float h) { return new RectangleF(P(x), P(y), P(w), P(h)); }
 
+    // Everything is laid out on that card whatever size the window is. When it has been dragged
+    // to another size the drawing is scaled to fit and centred, so a bigger card holds a bigger
+    // panel rather than more empty space. At the stock size the scale is exactly 1.
+    const float DesignW = 364, DesignH = 170;
+    float Fit { get { return Math.Min(W / P(DesignW), H / P(DesignH)); } }
+    PointF Origin
+    {
+        get { float f = Fit; return new PointF((W - P(DesignW) * f) / 2, (H - P(DesignH) * f) / 2); }
+    }
+
+    // Clicks arrive in real pixels; the buttons live in the layout, so map one to the other.
+    Point Unfit(Point p)
+    {
+        float f = Fit;
+        PointF o = Origin;
+        return new Point((int)Math.Round((p.X - o.X) / f), (int)Math.Round((p.Y - o.Y) / f));
+    }
+
     RectangleF TileBox { get { return R(206, 12, 146, 146); } }
     RectangleF PillBox { get { return R(26, 112, 84, 30); } }
     PointF KnobCentre { get { RectangleF t = TileBox; return new PointF(t.X + t.Width / 2, t.Y + t.Height / 2); } }
@@ -166,11 +184,13 @@ public sealed class TimerPanel : CardWidget
 
     protected override bool IsButton(Point p)
     {
+        p = Unfit(p);
         return Within(p, KnobCentre, KnobRadius) || OnPill(p);
     }
 
     protected override void OnWidgetClick(Point p)
     {
+        p = Unfit(p);
         if (Within(p, KnobCentre, KnobRadius)) { if (Running) Pause(); else Start(); }
         else if (OnPill(p)) Stop();
     }
@@ -203,6 +223,12 @@ public sealed class TimerPanel : CardWidget
     // ---------- drawing ----------
     protected override void DrawContent(Graphics g, Palette pal)
     {
+        PointF origin = Origin;
+        float fit = Fit;
+        GraphicsState fitted = g.Save();
+        g.TranslateTransform(origin.X, origin.Y);
+        g.ScaleTransform(fit, fit);
+
         Look s = Style;
         Color ink = IsVibrant ? pal.Fg : s.Ink;
         Color soft = IsVibrant ? pal.Fg2 : s.Soft;
@@ -224,6 +250,7 @@ public sealed class TimerPanel : CardWidget
         }
 
         DrawRing(g, pal, s, left, total, running);
+        g.Restore(fitted);
     }
 
     void DrawRing(Graphics g, Palette pal, Look s, int left, int total, bool running)
