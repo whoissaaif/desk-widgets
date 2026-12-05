@@ -399,8 +399,24 @@ public sealed class StackPanelCard : CardWidget
     // a 70 pt sunset tile above a 148 x 66 wide tile.
     RectangleF R(float x, float y, float w, float h) { return new RectangleF(P(x), P(y), P(w), P(h)); }
 
+    // The panel is laid out on that card whatever size the window is. When it has been dragged to
+    // another size the drawing is scaled to fit and centred, so a bigger card holds bigger tiles
+    // rather than more empty space. At the stock size the scale is exactly 1.
+    const float DesignW = 364, DesignH = 170;
+    float Fit { get { return Math.Min(W / P(DesignW), H / P(DesignH)); } }
+    PointF Origin
+    {
+        get { float f = Fit; return new PointF((W - P(DesignW) * f) / 2, (H - P(DesignH) * f) / 2); }
+    }
+
     protected override void DrawContent(Graphics g, Palette pal)
     {
+        PointF origin = Origin;
+        float fit = Fit;
+        GraphicsState fitted = g.Save();
+        g.TranslateTransform(origin.X, origin.Y);
+        g.ScaleTransform(fit, fit);
+
         Look s = Style;
         Color tile = IsVibrant ? Color.FromArgb(38, 255, 255, 255) : s.Tile;
         Color ink = IsVibrant ? pal.Fg : s.Ink;
@@ -413,6 +429,7 @@ public sealed class StackPanelCard : CardWidget
         DrawDial(g, R(204, 12, 70, 70), tile, ink, soft, s, place, live);
         DrawSunset(g, R(282, 12, 70, 70), tile, ink, s, live);
         DrawWide(g, R(204, 92, 148, 66), s, tile, soft, ink);
+        g.Restore(fitted);
     }
 
     void DrawWeather(Graphics g, RectangleF box, Look s, Weather w, string place, bool live)
