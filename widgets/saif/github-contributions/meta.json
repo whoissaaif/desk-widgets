@@ -1,0 +1,7 @@
+{
+  "name": "GitHub Contributions",
+  "category": "developer",
+  "description": "This year's graph, with a bar that expands into your top repositories",
+  "api_version": 1,
+  "version": 1
+}
