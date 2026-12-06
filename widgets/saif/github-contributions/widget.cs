@@ -13,10 +13,10 @@ using System.Windows.Forms;
 using DeskWidgets;
 using DeskWidgets.Widgets;
 
-// This calendar year's contribution graph, with a bar along the bottom that expands into the
-// three repositories you have committed to most. Clicking the bar grows it over the graph while
+// The last few months of your contribution graph, with a bar along the bottom that expands
+// into the three repositories you have committed to most. Clicking the bar grows it over the graph while
 // the stacked repository marks fly apart into a row each; clicking it again puts them back.
-[DeskWidget(Name = "GitHub Contributions", Description = "This year's graph, expanding into your top repositories")]
+[DeskWidget(Name = "GitHub Contributions", Description = "Your recent contribution graph, expanding into your top repositories")]
 public sealed class GitHubContributions : CardWidget
 {
     // ---------- layout, in points (P() turns these into pixels) ----------
@@ -32,6 +32,10 @@ public sealed class GitHubContributions : CardWidget
     const float RowPitch = 33;
     const float RowH = 24;
     const int Rows = 3;
+    // Weeks of the graph. Seven rows have to fit the height left between the headline and
+    // the bar, which caps a box at about 7 pt; 36 of them at that size span the card's full
+    // width. More would only shrink the boxes, fewer would leave the card half empty.
+    const int Show = 36;
     const int AnimMs = 420;
 
     sealed class Data
@@ -148,11 +152,28 @@ public sealed class GitHubContributions : CardWidget
     // The calendar year, so the graph ends in empty days the way GitHub's own does.
     static string BuildQuery()
     {
-        string from = new DateTime(DateTime.Today.Year, 1, 1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "T00:00:00Z";
-        return "query { viewer { login avatarUrl(size: 96) contributionsCollection(from: \"" + from + "\") { " +
-            "contributionCalendar { totalContributions weeks { contributionDays { contributionLevel weekday } } } " +
-            "commitContributionsByRepository(maxRepositories: 6) { repository { name owner { login } } contributions { totalCount } } " +
+        // Two collections in the one request: the calendar year behind the headline and the top
+        // repositories, and the last `Show` weeks behind the graph. The window starts on a Sunday
+        // so its first column is a whole week, the way GitHub lays a calendar out, and it has to
+        // name its end: given only a start, GitHub answers with a whole year from there.
+        DateTime today = DateTime.Today;
+        DateTime sunday = today.AddDays(-(int)today.DayOfWeek);
+        string year = Stamp(new DateTime(today.Year, 1, 1));
+        string window = Stamp(sunday.AddDays(-7 * (Show - 1)));
+        string until = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "T23:59:59Z";
+        return "query { viewer { login avatarUrl(size: 96) " +
+            "year: contributionsCollection(from: \"" + year + "\") { " +
+                "contributionCalendar { totalContributions } " +
+                "commitContributionsByRepository(maxRepositories: 6) { repository { name owner { login } } contributions { totalCount } } " +
+            "} " +
+            "recent: contributionsCollection(from: \"" + window + "\", to: \"" + until + "\") { " +
+                "contributionCalendar { weeks { contributionDays { contributionLevel weekday } } } " +
             "} } }";
+    }
+
+    static string Stamp(DateTime d)
+    {
+        return d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "T00:00:00Z";
     }
 
     void Fetch()
@@ -298,7 +319,7 @@ public sealed class GitHubContributions : CardWidget
     static Data Parse(string json)
     {
         var v = Viewer(json);
-        var cc = (Dictionary<string, object>)v["contributionsCollection"];
+        var cc = (Dictionary<string, object>)v["year"];
         var cal = (Dictionary<string, object>)cc["contributionCalendar"];
         var d = new Data
         {
@@ -307,10 +328,11 @@ public sealed class GitHubContributions : CardWidget
             Total = Convert.ToInt32(cal["totalContributions"])
         };
 
-        var weeks = (object[])cal["weeks"];
+        var recent = (Dictionary<string, object>)((Dictionary<string, object>)v["recent"])["contributionCalendar"];
+        var weeks = (object[])recent["weeks"];
         d.Weeks = weeks.Length;
         d.Levels = new int[d.Weeks * 7];
-        for (int i = 0; i < d.Levels.Length; i++) d.Levels[i] = -1;   // days before Jan 1 / after today's year
+        for (int i = 0; i < d.Levels.Length; i++) d.Levels[i] = -1;   // days the window does not cover
         for (int w = 0; w < weeks.Length; w++)
             foreach (Dictionary<string, object> day in (object[])((Dictionary<string, object>)weeks[w])["contributionDays"])
             {
@@ -518,15 +540,30 @@ public sealed class GitHubContributions : CardWidget
     {
         if (d.Weeks <= 0) return;
         Color[] levels = IsVibrant ? VibrantLevels : IsDark ? DarkLevels : LightLevels;
-        float m = P(M), gap = P(1.1f);
-        float cell = (W - m * 2 - gap * (d.Weeks - 1)) / d.Weeks;
-        float top = m + P(TitleH) + P(4), r = Math.Max(0.8f, P(1.4f));
-        for (int w = 0; w < d.Weeks; w++)
+
+        // A day is as big as the seven rows allow, not as small as the weeks demand: the rows
+        // have to fit between the headline and the bar, and that is what caps the box. The gap
+        // between columns then stretches to carry `Show` of them over the card's full width.
+        float m = P(M), top = m + P(TitleH) + P(4);
+        float inner = W - m * 2, avail = H - P(M) - P(BarH) - P(6) - top;
+        if (avail <= 0 || inner <= 0) return;                        // a card resized too small
+        float cell = avail / (7f + 6f * 0.2f), gapY = cell * 0.2f;   // 7 rows and 6 gaps of 0.2
+        if (cell < P(2)) return;            // shorter than the graph can be read at: leave it out
+        int fits = (int)((inner + gapY) / (cell + gapY));            // columns a narrower card holds
+        int cols = Math.Max(1, Math.Min(Math.Min(d.Weeks, Show), fits));
+        int from = d.Weeks - cols;
+        float gapX = cols > 1 ? (inner - cols * cell) / (cols - 1) : gapY;
+        if (gapX < gapY) gapX = gapY;
+        if (gapX > gapY * 1.6f) gapX = gapY * 1.6f;
+        float left = m + (inner - (cols * cell + (cols - 1) * gapX)) / 2f;
+        float r = Math.Max(0.8f, cell * 0.21f);
+
+        for (int w = 0; w < cols; w++)
             for (int day = 0; day < 7; day++)
             {
-                int lvl = d.Levels[w * 7 + day];
-                if (lvl < 0) continue;      // not a day of this year
-                float x = m + w * (cell + gap), y = top + day * (cell + gap);
+                int lvl = d.Levels[(from + w) * 7 + day];
+                if (lvl < 0) continue;      // a day the window does not reach
+                float x = left + w * (cell + gapX), y = top + day * (cell + gapY);
                 FillRound(g, Fade(levels[lvl], a), new RectangleF(x, y, cell, cell), r);
             }
     }
@@ -658,19 +695,20 @@ public sealed class GitHubContributions : CardWidget
     // card sits on the desktop most of the time.
     static Data Sample()
     {
-        var d = new Data { Login = "you", Year = DateTime.Today.Year, Weeks = 53 };
-        d.Levels = new int[53 * 7];
+        var d = new Data { Login = "you", Year = DateTime.Today.Year, Weeks = Show };
+        d.Levels = new int[Show * 7];
         var rnd = new Random(11);
-        int today = (int)Math.Floor((DateTime.Today - new DateTime(DateTime.Today.Year, 1, 1)).TotalDays / 7) + 1;
-        for (int w = 0; w < 53; w++)
+        int sofar = (int)DateTime.Today.DayOfWeek;      // the last column stops at today
+        for (int w = 0; w < Show; w++)
             for (int day = 0; day < 7; day++)
             {
-                if (w > today) { d.Levels[w * 7 + day] = 0; continue; }
+                if (w == Show - 1 && day > sofar) { d.Levels[w * 7 + day] = -1; continue; }
                 int lvl = rnd.Next(10) < 4 ? 0 : rnd.Next(1, 5);
                 if (day >= 5 && rnd.Next(3) > 0) lvl = 0;
                 d.Levels[w * 7 + day] = lvl;
                 d.Total += lvl * 3;
             }
+        d.Total = d.Total * 53 / Show;                  // the headline still counts the whole year
         d.Repos.Add("deskwidgets"); d.Owners.Add("you"); d.Counts.Add(412);
         d.Repos.Add("widget-gallery"); d.Owners.Add("you"); d.Counts.Add(124);
         d.Repos.Add("dotfiles"); d.Owners.Add("you"); d.Counts.Add(69);
