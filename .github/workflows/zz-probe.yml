@@ -1,0 +1,18 @@
+name: Probe
+
+# Temporary: does a pull_request_target workflow start at all in this repository?
+# Delete once the widget checks are running again.
+
+on:
+  pull_request_target:
+    paths: ["widgets/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "a pull_request_target workflow started"
