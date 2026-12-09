@@ -18,6 +18,8 @@ namespace DeskWidgets
         {
             // --background: started by Windows at sign-in, so restore widgets without opening the window.
             bool background = args.Contains("--background");
+            // Started by the update batch after the new exe failed to replace this one.
+            AppUpdater.SwapFailed = args.Contains("--update-failed");
             // deskwidgets://install/<id>/<version>, opened from the website (Community.HandleUrl checks it).
             string url = args.FirstOrDefault(a => a.StartsWith("deskwidgets:", StringComparison.OrdinalIgnoreCase));
             bool first;
@@ -179,6 +181,7 @@ namespace DeskWidgets
             updateTimer.Start();
 
             // Check for a newer release of the app itself (once, 15 s after start).
+            if (AppUpdater.SwapFailed) Ui.Later(AppUpdater.ReportSwapFailed, 2000);
             Ui.Later(AppUpdater.CheckInBackground, 15000);
 
             // Long after everything is on screen: the logon task is written once and then lives in
