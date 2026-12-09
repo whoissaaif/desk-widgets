@@ -73,7 +73,13 @@ Root: HKCU; Subkey: "Software\Classes\deskwidgets\shell\open\command"; ValueType
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "DeskWidgets"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" --background"; Tasks: startwithwindows; Flags: uninsdeletevalue
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
+; runasoriginaluser: Setup is elevated for an all-users install, and without it the app would
+; inherit that and keep its settings under the administrator's profile instead of the person's.
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; A silent run is the app updating itself (AppUpdater.RunSetup), where CloseApplications has just
+; closed the copy the person was using. The entry above is skipped when silent, so without this one
+; the app would simply disappear on a successful update.
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser; Check: WizardSilent
 
 [UninstallRun]
 Filename: "taskkill.exe"; Parameters: "/F /IM {#MyAppExeName}"; Flags: runhidden; RunOnceId: "KillApp"
