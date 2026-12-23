@@ -174,6 +174,16 @@ changes, and the widget compiles against the app built from `main`. That workflo
 `pull_request_target` and treats the pull request as data; never add a step to it that checks
 out or runs a file from the pull request.
 
+That event is blocked by default in public repositories, and a blocked run dies before any job
+with no message at all: `startup_failure` at zero seconds, where even GitHub's own reason is
+empty. What permits it is an Actions policy, which lives in the repository's settings and not in
+git -- `Settings > Actions > Policies`, or `/repos/whoissaaif/desk-widgets/actions/policies`.
+Here that is policy 39580, bound to `.github/workflows/widget-pr.yml`. Delete it and the check
+goes quietly back to never running, and nothing in these files would say why. An event policy is
+an allowlist that denies whatever it leaves out, so it also names the triggers the other
+workflows use (`push`, `pull_request`, `workflow_dispatch`, `release`), and binding it to the one
+workflow keeps the other three out of its reach.
+
 ### Upload Worker (`worker/`)
 
 The one server in the project: a Cloudflare Worker that lets someone publish from
