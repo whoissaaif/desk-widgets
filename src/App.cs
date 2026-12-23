@@ -429,10 +429,24 @@ namespace DeskWidgets
         // Adds a widget centred on 'center' (screen coordinates), or mid-screen when null.
         public void AddWidget(WidgetType type, Point? center)
         {
+            AddWidget(type, center, false, null);
+        }
+
+        // As above, with the two things a widget needs when it puts another widget down itself
+        // (PluginApi.AddWidget): 'seed' writes the new widget's settings before it is built, so a
+        // note peeled off a pad carries its text across, and 'followCursor' hands the new widget
+        // to the mouse so it keeps moving with the pointer until the button is let go.
+        public void AddWidget(WidgetType type, Point? center, bool followCursor, Action<Section> seed)
+        {
             if (WidgetRegistry.Find(type.Id) != type) return; // turned off or uninstalled meanwhile
             var section = config.Add(type.Id);
             section.Set("profile", Profiles.Active);
             if (type.Defaults != null) type.Defaults(section);
+            if (seed != null && Plugins.Guard(type, () => { seed(section); return type; }) == null)
+            {
+                config.Remove(section);
+                return;
+            }
             var w = Plugins.Guard(type, () => type.Create(section));
             if (w == null) { config.Remove(section); return; }
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
@@ -442,7 +456,28 @@ namespace DeskWidgets
             if (Plugins.Guard(type, () => { w.Show(); return w; }) == null) { w.Dispose(); config.Remove(section); return; }
             w.AnimateAppear();
             widgets.Add(w);
+            if (followCursor) HandToCursor(w);
             RaiseWidgetsChanged();
+        }
+
+        // Starts the window's own move loop on a widget that has just been placed, so one peeled or
+        // dragged out of another widget stays under the pointer. Deferred with BeginInvoke because
+        // WM_NCLBUTTONDOWN runs a modal loop until the mouse is let go: the caller's own mouse
+        // handler has to finish first. Does nothing if the button was already released by then.
+        static void HandToCursor(WidgetWindow w)
+        {
+            if (!w.IsHandleCreated) return;
+            try
+            {
+                w.BeginInvoke((Action)delegate
+                {
+                    if (w.IsDisposed || !w.IsHandleCreated) return;
+                    if ((Control.MouseButtons & MouseButtons.Left) == 0) return;
+                    Native.ReleaseCapture();
+                    Native.SendMessage(w.Handle, Native.WM_NCLBUTTONDOWN, (IntPtr)Native.HTCAPTION, IntPtr.Zero);
+                });
+            }
+            catch (InvalidOperationException) { } // handle went away between the check and the call
         }
 
         public void MergeSection(Section s)
@@ -469,7 +504,15 @@ namespace DeskWidgets
         public void RemoveWidget(WidgetWindow w)
         {
             if (!AlertDialog.Confirm("Remove Widget?", "This widget and its settings will be removed.", "Remove")) return;
-            widgets.Remove(w);
+            RemoveWidgetNow(w);
+        }
+
+        // The same removal with nothing asked, for a widget that takes itself off the desktop
+        // (PluginApi.RemoveWidget): the person's own action was the answer, and the widget asks
+        // first where that isn't plain. Ignores a widget that is already gone.
+        internal void RemoveWidgetNow(WidgetWindow w)
+        {
+            if (w == null || !widgets.Remove(w)) return;
             config.Remove(w.Settings);
             w.AnimateRemove();
             RaiseWidgetsChanged();
