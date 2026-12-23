@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 using DeskWidgets;
@@ -11,9 +12,11 @@ using DeskWidgets.Widgets;
 // A pad of paper notes on the desktop.
 //
 // The first line of a sheet is its title; a line starting "- " is a bullet, and "[ ]" or "[x]" a
-// box you tick. Click the paper to write on it, click the stacked edges to turn to the next sheet,
-// and drag the curled corner to peel the top sheet off as a note of its own, dropped where you let
-// go. Nothing is fetched and nothing runs on a timer: the sheets live in the widget's own settings,
+// box you tick. Click the paper to write on it, hold the right button to draw on it, and double
+// click it to screw the sheet up and throw it in the bin. A pad -- the widget as it comes, and any
+// note given a second sheet -- also has a curled corner: drag it to peel the top sheet off as a
+// note of its own, dropped where you let go, and click the stacked edges to turn to the next sheet.
+// Nothing is fetched and nothing runs on a timer: the sheets live in the widget's own settings,
 // which is also the only file a backup carries.
 //
 // The in-place text box follows the Notes widget's approach, because a layered window cannot host
@@ -66,6 +69,14 @@ public sealed class StickyNote : CardWidget
 
     readonly List<RectangleF> boxes = new List<RectangleF>(); // tick boxes from the last paint
     readonly List<int> boxLines = new List<int>();
+
+    bool rightDown;      // the right button is down on the paper and may yet become a scribble
+    Point rightAt;       // where it went down, so a wobble is still a menu click
+    bool inkRight;       // the stroke being laid down is the right button's, not the pen's
+    Timer penArm;        // a hold that never moves still means to draw: this starts the stroke
+
+    Timer writeArm;      // a click waits out the double-click time, in case a second one follows
+    bool tossing;        // the sheet is on its way to the bin, and takes no more input
 
     public StickyNote(Section settings) : base(settings, false) { }
 
@@ -302,16 +313,28 @@ public sealed class StickyNote : CardWidget
         get { RectangleF r = PaperRect; return Math.Max(P(17), Math.Min(r.Width, r.Height) * 0.13f); }
     }
 
-    // What to draw now: the resting corner, unless a hand or an animation is moving it.
-    float PeelNow { get { return peeling || animAt != 0 ? Math.Max(0f, Math.Min(peelT, PeelGone)) : PeelRest; } }
+    // What to draw now: the resting corner, unless a hand or an animation is moving it. A note on
+    // its own has no corner at all -- see InPeelZone.
+    float PeelNow
+    {
+        get
+        {
+            if (peeling || animAt != 0) return Math.Max(0f, Math.Min(peelT, PeelGone));
+            return IsPad ? PeelRest : 0f;
+        }
+    }
 
     // How far a point is from the corner, measured along the diagonal. Halved, so the fold keeps
     // pace with the pointer instead of running away from it.
     float Along(Point p) { RectangleF r = PaperRect; return ((r.Right - p.X) + (r.Bottom - p.Y)) / 2f; }
 
+    // Only a pad peels. A note on its own has nothing under it to take a sheet off, and peeling it
+    // only ever moved it somewhere else, which dragging it does better -- so it is not offered: no
+    // curled corner, no gesture, and the fourth corner goes back to being a resize handle like the
+    // other three. Give the note another sheet and it is a pad again, corner and all.
     bool InPeelZone(Point p)
     {
-        if (editing || drawing || crushAt != 0) return false;
+        if (!IsPad || editing || drawing || crushAt != 0) return false;
         RectangleF r = PaperRect;
         float zone = Math.Max(PeelRest * 1.8f, P(34));
         return p.X >= r.Right - zone && p.Y >= r.Bottom - zone;
@@ -462,7 +485,7 @@ public sealed class StickyNote : CardWidget
                 // It is still a sheet with writing on it while it buckles; the facets come up
                 // over the words rather than the words being switched off.
                 if (crush < 0.62f) DrawSheet(g, paper, r, total, TopSheet, false);
-                DrawCrumple(g, paper, r, crush, alpha);
+                DrawCrumple(g, paper, r, crush, alpha, P(1f));
             }
             else
             {
@@ -592,7 +615,12 @@ public sealed class StickyNote : CardWidget
     // eighth of its width, by which point it is round rather than oblong (1.64 wide-to-tall
     // becomes 1.08) and solid again. It does not travel and it does not spin: it shuts where it
     // lies. These are the measured widths, evenly spaced across the crumple.
-    static readonly float[] CrushWidth = { 1.00f, 0.99f, 0.92f, 0.83f, 0.56f, 0.25f, 0.16f, 0.13f, 0.12f };
+    // The first five are the video's, frame for frame: paper buckles at nearly its full width
+    // while the area inside the outline falls away, and only then collapses. The tail is lifted
+    // to a third of the sheet, which is where a note this size ends up -- the video's eighth is
+    // what a large sheet crushes to, and on 150 px of paper it leaves a ball smaller than the
+    // pointer. How tight the ball ends up is the paper's business; the shape above is the motion's.
+    static readonly float[] CrushWidth = { 1.00f, 0.99f, 0.92f, 0.83f, 0.56f, 0.38f, 0.32f, 0.305f, 0.30f };
 
     // How deep the paper is bitten at each of sixteen points round the outline. Runs of similar
     // numbers, not alternating ones: paper folds in a few big lobes, and anything evenly in and
@@ -676,7 +704,7 @@ public sealed class StickyNote : CardWidget
     // What makes it read as paper rather than a shrinking blob: facets between the outline and a
     // ring of folds inside it, each catching the light its own way, coming up over the writing as
     // the sheet closes. Not a fan from the middle, which only ever looks like a pinwheel.
-    void DrawCrumple(Graphics g, Paper paper, RectangleF r, float c, int alpha)
+    static void DrawCrumple(Graphics g, Paper paper, RectangleF r, float c, int alpha, float z)
     {
         PointF[] edge = CrumpleShape(r, c, 1f);
         int n = edge.Length;
@@ -714,7 +742,7 @@ public sealed class StickyNote : CardWidget
 
         int ink = (int)(deep * 0.22f);
         if (ink <= 0) return;
-        using (var pen = new Pen(Fade(paper.Fold, ink), Math.Max(1f, P(1f))))
+        using (var pen = new Pen(Fade(paper.Fold, ink), Math.Max(1f, z)))
         {
             pen.StartCap = LineCap.Round;
             pen.EndCap = LineCap.Round;
@@ -962,18 +990,23 @@ public sealed class StickyNote : CardWidget
             }
         }
 
-        if (crushAt != 0 && !crushEnding && CrushProgress >= 1f)
+        // The measured crumple spends its last quarter throwing the ball; when there is a bin to
+        // throw it to, the ball leaves the sheet's own window at exactly that point and the flight
+        // carries on without it.
+        if (crushAt != 0 && !crushEnding && CrushProgress >= (tossing ? ThrowAt : 1f))
         {
             crushEnding = true;
             // Off the back of a paint: let this frame finish before anything is removed.
             BeginInvoke((Action)delegate
             {
                 if (IsDisposed) return;
+                if (tossing) Throw();
                 if (Count > 1)
                 {
                     int idx = TopSheet;
                     crushAt = 0;
                     crushEnding = false;
+                    tossing = false;
                     DropSheet(idx);
                 }
                 else PluginApi.RemoveWidget(this);
@@ -1009,6 +1042,33 @@ public sealed class StickyNote : CardWidget
     protected override void OnMouseDown(MouseEventArgs e)
     {
         lastMouse = e.Location;
+
+        // A second click screws the sheet up. The first one's text box has not opened yet, which
+        // is the whole reason it waits; a corner that can reset a custom size keeps its own
+        // double click, and the peel corner is the fold's.
+        if (e.Button == MouseButtons.Left && e.Clicks > 1 && !editing && !drawing && !tossing
+            && crushAt == 0 && animAt == 0 && PaperRect.Contains(e.Location)
+            && !InPeelZone(e.Location) && !OnSizedCorner(e.Location))
+        {
+            if (writeArm != null) writeArm.Stop();
+            FoldAndToss();
+            return;
+        }
+
+        // The right button draws while it is held, and is a menu only if it comes up without
+        // having drawn. Nothing is committed here: a hold arms the pen, a drag starts the stroke.
+        if (e.Button == MouseButtons.Right && !editing && !tossing && crushAt == 0 && animAt == 0
+            && PaperRect.Contains(e.Location))
+        {
+            rightDown = true;
+            rightAt = e.Location;
+            Capture = true;
+            if (penArm == null) { penArm = new Timer(); penArm.Tick += ArmPen; }
+            penArm.Interval = 180;
+            penArm.Start();
+            return;
+        }
+
         if (drawing && e.Button == MouseButtons.Left && PaperRect.Contains(e.Location))
         {
             inking = true;
@@ -1034,15 +1094,22 @@ public sealed class StickyNote : CardWidget
     protected override void OnMouseMove(MouseEventArgs e)
     {
         lastMouse = e.Location;
+
+        // Held down and now moving: a scribble, and no longer a menu.
+        if (rightDown && !inking)
+        {
+            int slop = Math.Max(SystemInformation.DragSize.Width, SystemInformation.DragSize.Height);
+            if (Math.Abs(e.X - rightAt.X) + Math.Abs(e.Y - rightAt.Y) <= slop) return;
+            if (penArm != null) penArm.Stop();
+            BeginStroke(rightAt, true);
+        }
+        if (inking && inkRight) { Extend(e.Location); return; }
+
         if (drawing)
         {
             if (Cursor != Cursors.Cross) Cursor = Cursors.Cross;
             if (!inking) return;    // and never the base's, which would carry the window off
-            float step = P(2.6f);
-            if (Math.Abs(e.X - wetAt.X) + Math.Abs(e.Y - wetAt.Y) < step) return;
-            wetAt = e.Location;
-            if (wet.Count < 400) wet.Add(ToPaper(e.Location));
-            Render();
+            Extend(e.Location);
             return;
         }
         if (!peeling) { base.OnMouseMove(e); return; }
@@ -1067,6 +1134,25 @@ public sealed class StickyNote : CardWidget
 
     protected override void OnMouseUp(MouseEventArgs e)
     {
+        if (e.Button == MouseButtons.Right && (rightDown || (inking && inkRight)))
+        {
+            if (penArm != null) penArm.Stop();
+            bool drew = inking && inkRight;
+            rightDown = false;
+            inkRight = false;
+            Capture = false;
+            if (drew)
+            {
+                inking = false;
+                AddStroke(TopSheet, wet);
+                wet.Clear();
+                if (!drawing) Cursor = Cursors.Default;
+                Render();
+                return;     // the scribble was the gesture, so no menu behind it
+            }
+            base.OnMouseUp(e); // nothing drawn: an ordinary right click, and the menu it asks for
+            return;
+        }
         if (inking && e.Button == MouseButtons.Left)
         {
             inking = false;
@@ -1097,11 +1183,74 @@ public sealed class StickyNote : CardWidget
 
     protected override void OnWidgetClick(Point p)
     {
-        if (crushAt != 0 || animAt != 0 || drawing) return;
+        if (crushAt != 0 || animAt != 0 || drawing || tossing) return;
         for (int i = 0; i < boxes.Count; i++)
             if (Grow(boxes[i], P(5)).Contains(p)) { Toggle(boxLines[i]); return; }
         if (Count > 1 && EdgeRect.Contains(p)) { Turn(1); return; }
+        // Writing waits out the double-click time: a box that had already opened would take the
+        // second click itself, and the sheet would never reach the bin.
+        if (writeArm == null) { writeArm = new Timer(); writeArm.Tick += OpenWriting; }
+        writeArm.Stop();
+        writeArm.Interval = Math.Max(120, SystemInformation.DoubleClickTime);
+        writeArm.Start();
+    }
+
+    void ArmPen(object sender, EventArgs e)
+    {
+        penArm.Stop();
+        if (IsDisposed || !rightDown || inking) return;
+        BeginStroke(rightAt, true); // held still: the stroke begins as a dot under the pointer
+    }
+
+    void BeginStroke(Point p, bool right)
+    {
+        inking = true;
+        inkRight = right;
+        wet.Clear();
+        wet.Add(ToPaper(p));
+        wetAt = p;
+        Capture = true;
+        if (Cursor != Cursors.Cross) Cursor = Cursors.Cross;
+        Render();
+    }
+
+    // One more point on the stroke, if the hand has moved far enough to be worth keeping: a point
+    // every couple of pixels draws the same line and keeps the settings file small.
+    void Extend(Point p)
+    {
+        float step = P(2.6f);
+        if (Math.Abs(p.X - wetAt.X) + Math.Abs(p.Y - wetAt.Y) < step) return;
+        wetAt = p;
+        if (wet.Count < 400) wet.Add(ToPaper(p));
+        Render();
+    }
+
+    void OpenWriting(object sender, EventArgs e)
+    {
+        writeArm.Stop();
+        if (IsDisposed || tossing || drawing || crushAt != 0 || animAt != 0) return;
         BeginEdit();
+    }
+
+    // The corners that resize keep their own double click, which resets a custom size. Mirrors
+    // the base's 24 pt zone; the fourth corner is the peel corner and never resizes.
+    bool OnSizedCorner(Point p)
+    {
+        if (Settings.GetInt("custom_w", 0) <= 0 || !CanResize) return false;
+        int zone = Px(24);
+        bool left = p.X < zone, right = p.X >= Width - zone;
+        bool top = p.Y < zone, bottom = p.Y >= Height - zone;
+        return (left || right) && (top || bottom);
+    }
+
+    // Double-clicked: the sheet turns over on itself, closes up, and goes in the bin.
+    void FoldAndToss()
+    {
+        if (tossing || crushAt != 0) return;
+        if (editor != null) editor.Close();
+        StopDrawing();
+        tossing = true;
+        Fling(PeelNow, PeelGone * 0.45f, delegate { Crush(); });
     }
 
     // ---- peeling a sheet off ----
@@ -1139,6 +1288,19 @@ public sealed class StickyNote : CardWidget
         // it has gone to where it was dropped, so what is left here is nothing.
         if (IsPad) DropSheet(TopSheet);
         else PluginApi.RemoveWidget(this);
+    }
+
+    // The ball as it stands, handed to a bin at the bottom left of this screen. From here the
+    // flight is nothing to do with the sheet: the pad can drop it and a lone note can go.
+    void Throw()
+    {
+        RectangleF r = PaperRect;
+        var centre = new Point(Left + (int)(r.X + r.Width / 2f), Top + (int)(r.Y + r.Height / 2f));
+        Rectangle work = Screen.FromRectangle(new Rectangle(Location, Size)).WorkingArea;
+        // The sheet, and how far into the crumple it is, rather than the ball: the ball is what
+        // those two draw, and it carries on tightening on the way.
+        Toss.Begin(centre, r.Width, CrushProgress, Sheet, P(1f), work,
+            Settings.GetBool("topmost", false));
     }
 
     void Crush()
@@ -1207,7 +1369,7 @@ public sealed class StickyNote : CardWidget
                 Render();
             });
         menu.Add("New Sheet", NewSheet);
-        menu.Add("Peel This Sheet Off", delegate
+        if (IsPad) menu.Add("Peel This Sheet Off", delegate
         {
             if (animAt != 0 || crushAt != 0) return;
             StopDrawing();
@@ -1232,7 +1394,7 @@ public sealed class StickyNote : CardWidget
         style.AddCheck("Ruled Lines", Ruled, delegate { Settings.Set("ruled", !Ruled); Render(); });
         style.AddCheck("Tilt", Tilted, delegate { Settings.Set("tilt", !Tilted); Render(); });
 
-        menu.AddDestructive(Count > 1 ? "Screw This Sheet Up" : "Screw It Up", Crush);
+        menu.AddDestructive(Count > 1 ? "Screw This Sheet Up" : "Screw It Up", FoldAndToss);
     }
 
     void StartDrawing()
@@ -1272,10 +1434,323 @@ public sealed class StickyNote : CardWidget
         if (disposing)
         {
             if (editor != null) { editor.Close(); editor = null; }
+            if (penArm != null) { penArm.Dispose(); penArm = null; }
+            if (writeArm != null) { writeArm.Dispose(); writeArm = null; }
             foreach (var f in inkFonts.Values) f.Dispose();
             inkFonts.Clear();
         }
         base.Dispose(disposing);
+    }
+
+    // ---- the bin, and the sheet on its way to it ----
+    //
+    // Neither is a widget. They are two small windows of the same kind the app gives a widget --
+    // per-pixel alpha, never activated, the mouse passing straight through -- and they are gone a
+    // second later. That surface belongs to the app, so these paint themselves: one bitmap handed
+    // to UpdateLayeredWindow a frame, which for a second of animation costs nothing worth saving.
+    class Layer : Form
+    {
+        [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hWnd);
+        [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hWnd, IntPtr dc);
+        [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+        [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+        [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+        [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+        [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr hWnd, IntPtr dest,
+            ref Point pos, ref Size size, IntPtr src, ref Point srcPos, int key, ref Blend blend, int flags);
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        struct Blend { public byte Op, Flags, Alpha, Format; }
+
+        protected Layer(bool onTop)
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = onTop; // a note kept above other windows is thrown away above them too
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams p = base.CreateParams;
+                p.ExStyle |= 0x00080000  // WS_EX_LAYERED
+                           | 0x08000000  // WS_EX_NOACTIVATE: it never takes the focus
+                           | 0x00000080  // WS_EX_TOOLWINDOW: and is not in Alt-Tab
+                           | 0x00000020; // WS_EX_TRANSPARENT: the mouse goes straight through
+                return p;
+            }
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected void Blit(Bitmap bmp, Point at)
+        {
+            if (!IsHandleCreated || IsDisposed) return;
+            IntPtr screen = GetDC(IntPtr.Zero);
+            IntPtr mem = CreateCompatibleDC(screen);
+            IntPtr hbmp = IntPtr.Zero, old = IntPtr.Zero;
+            try
+            {
+                hbmp = bmp.GetHbitmap(Color.FromArgb(0));
+                old = SelectObject(mem, hbmp);
+                var size = new Size(bmp.Width, bmp.Height);
+                var src = new Point(0, 0);
+                var pos = at;
+                var blend = new Blend { Op = 0, Flags = 0, Alpha = 255, Format = 1 }; // AC_SRC_ALPHA
+                UpdateLayeredWindow(Handle, screen, ref pos, ref size, mem, ref src, 0, ref blend, 2);
+            }
+            finally
+            {
+                if (old != IntPtr.Zero) SelectObject(mem, old);
+                if (hbmp != IntPtr.Zero) DeleteObject(hbmp);
+                DeleteDC(mem);
+                ReleaseDC(IntPtr.Zero, screen);
+            }
+        }
+
+        protected static GraphicsPath Rounded(RectangleF r, float radius)
+        {
+            var p = new GraphicsPath();
+            float d = Math.Min(radius * 2f, Math.Min(r.Width, r.Height));
+            if (d <= 0.5f) { p.AddRectangle(r); return p; }
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+    }
+
+    // A wastepaper bin, drawn rather than pictured: a tapered body with a ring of slots, a rim it
+    // can be thrown past, and a shadow on the floor. Greys, so it sits on any wallpaper.
+    sealed class Bin : Layer
+    {
+        readonly float z;
+        readonly Bitmap bmp;
+        readonly Point home;
+        readonly Point mouth;
+        public Point Mouth { get { return mouth; } }
+
+        public Bin(float z, Rectangle work, bool onTop) : base(onTop)
+        {
+            this.z = z;
+            int w = (int)(104 * z), h = (int)(116 * z);
+            Size = new Size(w, h);
+            bmp = new Bitmap(w, h);
+            home = new Point(work.Left + (int)(26 * z), work.Bottom - h - (int)(16 * z));
+            mouth = new Point(home.X + w / 2, home.Y + (int)(22 * z));
+            Show();
+        }
+
+        // out: 0 is below the edge of the screen, 1 fully risen. dip: the rim gives as paper lands.
+        public void Frame(float outness, float dip)
+        {
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.Clear(Color.Transparent);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                Draw(g, dip);
+            }
+            Blit(bmp, new Point(home.X, home.Y + (int)((1f - outness) * (Height + 8 * z))));
+        }
+
+        void Draw(Graphics g, float dip)
+        {
+            float pad = 5 * z;
+            float cx = Width / 2f;
+            float rim = 13 * z;
+            float top = 18 * z + dip * 4f * z;
+            float bottom = Height - pad;
+            float topW = Width - pad * 2f, botW = topW * 0.72f;
+
+            // On the floor, not behind it: a soft pool that tightens towards the base.
+            for (int i = 4; i >= 1; i--)
+            {
+                float k = i / 4f;
+                using (var br = new SolidBrush(Color.FromArgb((int)(22 * (1f - k) + 8), 0, 0, 0)))
+                    g.FillEllipse(br, cx - botW / 2f - 7 * z * k, bottom - 5 * z - 4 * z * k,
+                        botW + 14 * z * k, 11 * z + 8 * z * k);
+            }
+
+            var body = new[]
+            {
+                new PointF(cx - topW / 2f, top), new PointF(cx + topW / 2f, top),
+                new PointF(cx + botW / 2f, bottom), new PointF(cx - botW / 2f, bottom)
+            };
+            using (var br = new LinearGradientBrush(new PointF(0, top - 1), new PointF(0, bottom + 1),
+                       Color.FromArgb(255, 0x55, 0x55, 0x5C), Color.FromArgb(255, 0x26, 0x26, 0x2A)))
+                g.FillPolygon(br, body);
+
+            // Slots, narrowing with the body so they read as upright on a taper.
+            using (var slot = new SolidBrush(Color.FromArgb(54, 0, 0, 0)))
+                for (int i = -2; i <= 2; i++)
+                {
+                    float f = i / 2.6f;
+                    var line = new[]
+                    {
+                        new PointF(cx + topW * f - 1.6f * z, top + rim * 0.9f),
+                        new PointF(cx + topW * f + 1.6f * z, top + rim * 0.9f),
+                        new PointF(cx + botW * f + 1.4f * z, bottom - 7 * z),
+                        new PointF(cx + botW * f - 1.4f * z, bottom - 7 * z)
+                    };
+                    g.FillPolygon(slot, line);
+                }
+
+            // An open mouth: the inside of the bin, then a ring of rim around it. A bar across the
+            // top would read as a lid, and nothing could be thrown in.
+            float mw = topW + 5 * z, mh = rim * 1.55f;
+            var opening = new RectangleF(cx - mw / 2f, top - mh / 2f, mw, mh);
+            using (var ring = new LinearGradientBrush(new PointF(0, opening.Top), new PointF(0, opening.Bottom),
+                       Color.FromArgb(255, 0x74, 0x74, 0x7C), Color.FromArgb(255, 0x3E, 0x3E, 0x45)))
+                g.FillEllipse(ring, opening);
+            var inside = new RectangleF(opening.X + 3.5f * z, opening.Y + 3f * z,
+                opening.Width - 7f * z, opening.Height - 6f * z);
+            using (var hole = new LinearGradientBrush(new PointF(0, inside.Top), new PointF(0, inside.Bottom),
+                       Color.FromArgb(255, 0x10, 0x10, 0x13), Color.FromArgb(255, 0x24, 0x24, 0x29)))
+                g.FillEllipse(hole, inside);
+            using (var pen = new Pen(Color.FromArgb(64, 255, 255, 255), Math.Max(1f, z)))
+                g.DrawArc(pen, opening.X + z, opening.Y + z, opening.Width - 2 * z, opening.Height - 2 * z, 190, 160);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && bmp != null) bmp.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    // The ball, between the sheet it came from and the bin it is going into.
+    sealed class Scrap : Layer
+    {
+        readonly Paper paper;
+        readonly float z;
+        readonly Bitmap bmp;
+
+        public Scrap(Paper paper, float z, int side, bool onTop) : base(onTop)
+        {
+            this.paper = paper;
+            this.z = z;
+            Size = new Size(side, side);
+            bmp = new Bitmap(side, side);
+            Show();
+        }
+
+        // centre: where it is now. sheet: the paper it was, which is what the crumple is drawn
+        // from. crush: how far into that crumple. turn: how far round it has gone.
+        public void Frame(Point centre, float sheet, float crush, float turn)
+        {
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.Clear(Color.Transparent);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                float m = Width / 2f;
+                g.TranslateTransform(m, m);
+                g.RotateTransform(turn * 360f);
+                g.TranslateTransform(-m, -m);
+                DrawCrumple(g, paper, new RectangleF(m - sheet / 2f, m - sheet / 2f, sheet, sheet),
+                    crush, 255, z);
+            }
+            Blit(bmp, new Point(centre.X - Width / 2, centre.Y - Height / 2));
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && bmp != null) bmp.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    // The throw: the bin comes up, the paper goes in, the rim gives, the bin goes back down. One
+    // clock for both windows, and nothing of the note's is left by the time it starts.
+    sealed class Toss
+    {
+        const int Rise = 190, Fly = 500, Land = 150, Sink = 240;
+
+        readonly Bin bin;
+        readonly Scrap scrap;
+        readonly Timer clock = new Timer();
+        readonly int began = Environment.TickCount;
+        readonly Point from, mouth;
+        readonly float sheet, crush, arc;
+        bool landed;
+
+        public static void Begin(Point centre, float sheet, float crush, Paper paper, float z,
+            Rectangle work, bool onTop)
+        {
+            new Toss(centre, sheet, crush, paper, z, work, onTop);
+        }
+
+        Toss(Point centre, float sheet, float crush, Paper paper, float z, Rectangle work, bool onTop)
+        {
+            this.sheet = Math.Max(24f, sheet);
+            this.crush = Math.Max(0f, Math.Min(1f, crush));
+            from = centre;
+            bin = new Bin(z, work, onTop);
+            mouth = bin.Mouth;
+            // The ball is a third of the sheet and spins, so a little over half the sheet across
+            // holds it in every position.
+            scrap = new Scrap(paper, z, (int)Math.Max(this.sheet * 0.62f, 36f * z), onTop);
+            float dx = mouth.X - from.X, dy = mouth.Y - from.Y;
+            // Thrown, not dropped: the longer the throw, the higher it goes over.
+            arc = Math.Max(90f * z, (float)Math.Sqrt(dx * dx + dy * dy) * 0.3f);
+            clock.Interval = 16;
+            clock.Tick += Step;
+            clock.Start();
+            Step(null, null);
+        }
+
+        void Step(object sender, EventArgs e)
+        {
+            int t = Environment.TickCount - began;
+
+            if (t < Rise)
+            {
+                float p = t / (float)Rise;
+                bin.Frame(1f - (1f - p) * (1f - p) * (1f - p), 0f);
+                scrap.Frame(from, sheet, crush, 0f);
+                return;
+            }
+
+            if (t < Rise + Fly)
+            {
+                float f = (t - Rise) / (float)Fly;
+                bin.Frame(1f, 0f);
+                int x = (int)(from.X + (mouth.X - from.X) * f);
+                int y = (int)(from.Y + (mouth.Y - from.Y) * f - arc * 4f * f * (1f - f));
+                // It closes the rest of the way in the first part of the throw, and falls away a
+                // little as it goes.
+                float c = crush + (1f - crush) * Math.Min(1f, f * 3.2f);
+                scrap.Frame(new Point(x, y), sheet * (1f - 0.14f * f), c, f * 1.4f);
+                return;
+            }
+
+            if (!landed)
+            {
+                landed = true;
+                scrap.Close();  // it is inside the bin now, and nothing sees it again
+            }
+
+            if (t < Rise + Fly + Land)
+            {
+                float p = (t - Rise - Fly) / (float)Land;
+                bin.Frame(1f, (float)Math.Sin(p * Math.PI));
+                return;
+            }
+
+            if (t < Rise + Fly + Land + Sink)
+            {
+                float p = (t - Rise - Fly - Land) / (float)Sink;
+                bin.Frame(1f - p * p, 0f);
+                return;
+            }
+
+            clock.Stop();
+            clock.Dispose();
+            bin.Close();
+        }
     }
 
     // A borderless text box laid exactly over the sheet's text, in the sheet's own ink, so typing
