@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -118,6 +119,8 @@ namespace DeskWidgets
         FileSystemWatcher wallpaperWatcher;
         readonly System.Windows.Forms.Timer wallpaperDebounce = new System.Windows.Forms.Timer { Interval = 50 };
         readonly System.Windows.Forms.Timer pixelShiftTimer = new System.Windows.Forms.Timer { Interval = 5 * 60 * 1000 };
+        readonly System.Windows.Forms.Timer workAreaDebounce = new System.Windows.Forms.Timer { Interval = 250 };
+        string workAreas; // the screens' free space as it was when the widgets were last placed
 
         public App(EventWaitHandle showLibrary, bool openWindow, string url)
         {
@@ -167,6 +170,8 @@ namespace DeskWidgets
             DesktopBackdrop.BackdropChanged += delegate { foreach (var w in widgets.ToArray()) w.BackdropChanged(); };
             StartWallpaperWatcher();
             pixelShiftTimer.Tick += delegate { WidgetWindow.AdvancePixelShift(); foreach (var w in widgets.ToArray()) w.Reposition(); };
+            workAreaDebounce.Tick += delegate { workAreaDebounce.Stop(); WorkAreaChanged(); };
+            workAreas = WorkAreaSignature();
             if (PixelShift) pixelShiftTimer.Start();
             showLibraryWait = ThreadPool.RegisterWaitForSingleObject(showLibrary,
                 delegate { messageWindow.PostOpenLibrary(); }, null, Timeout.Infinite, false);
@@ -770,10 +775,40 @@ namespace DeskWidgets
         }
 
         // New wallpaper: vibrant widgets re-sample what's behind them.
+        //
+        // The same notification also covers a change to the desktop's free space, which is what a
+        // dock reserving room for itself does (MyDockFinder, and every other app that posts an
+        // appbar). That is not a display change, so DisplaySettingsChanged never hears about it,
+        // and positions are fractions of the free space — so without this the widgets stay where
+        // they were and end up under the dock until something else moves them.
         void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
         {
+            if (e.Category != UserPreferenceCategory.Desktop && e.Category != UserPreferenceCategory.General) return;
+            // After the other handlers: Screen caches its working area until the same notification
+            // clears it, and a dock settles its bar in more than one step.
+            RunOnUi(delegate { workAreaDebounce.Stop(); workAreaDebounce.Start(); });
             if (e.Category != UserPreferenceCategory.Desktop) return;
             RefreshBackdrop();
+        }
+
+        static string WorkAreaSignature()
+        {
+            var sb = new StringBuilder();
+            foreach (Screen s in Screen.AllScreens)
+                sb.Append(s.DeviceName).Append('=').Append(s.WorkingArea).Append(';');
+            return sb.ToString();
+        }
+
+        // Puts every widget back on the fraction of the free space it is kept at. Reposition only
+        // moves the window — it never writes fx and fy back — so a dock coming and going leaves
+        // the widgets exactly where they started.
+        void WorkAreaChanged()
+        {
+            string now = WorkAreaSignature();
+            if (now == workAreas) return;
+            workAreas = now;
+            Arrange.Exit(); // its overlay is the size of the old free space
+            foreach (var w in widgets.ToArray()) w.Reposition();
         }
 
         void RefreshBackdrop()
@@ -1075,6 +1110,7 @@ namespace DeskWidgets
             if (wallpaperWatcher != null) { wallpaperWatcher.EnableRaisingEvents = false; wallpaperWatcher.Dispose(); }
             wallpaperDebounce.Dispose();
             pixelShiftTimer.Dispose();
+            workAreaDebounce.Dispose();
             SystemEvents.SessionSwitch -= OnSessionSwitch;
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
