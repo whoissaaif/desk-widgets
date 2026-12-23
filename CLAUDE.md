@@ -9,6 +9,7 @@ build.bat                              # builds bin\DeskWidgets.exe (C# 5, .NET 
 bin\DeskWidgets.exe                    # run (adds itself to Start menu on first launch)
 bin\DeskWidgets.exe --background       # launch without opening the library window (Start with Windows mode)
 node tools\build-widget-pages.mjs      # builds the gallery (docs\w) from widgets\, and checks every widget
+powershell -File tools\make-previews.ps1 widgets\<author>\<slug>   # rewrites that widget's preview.png
 ```
 
 There is no solution/csproj file. `build.bat` calls the .NET Framework csc.exe that ships with
