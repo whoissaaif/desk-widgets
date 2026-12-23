@@ -1,9 +1,0 @@
-# Throwaway. Rung 1: does pull_request_target start at all in this repository?
-name: Probe 1 bare
-on:
-  pull_request_target:
-jobs:
-  hello:
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo probe-1-started
