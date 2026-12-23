@@ -740,7 +740,8 @@ keyboard-selected row is a blue 6 px-radius fill with white text. Separators are
 Behavior follows the HIG (`context-menus.md`, `menus.md`):
 - Title-style labels, an ellipsis when more input follows ("Set Location…").
 - At most about three groups: the widget's own actions, then window options (Lock Position,
-  Opacity), then Open Desk Widgets, then the destructive item last ("Remove Widget", in red).
+  Always on Top, Opacity), then Open Desk Widgets, then the destructive item last ("Remove
+  Widget", in red).
 - Hide items that don't apply; never dim them. Submenus one level deep, about five items.
 - Keyboard: arrows, Return, Escape. Submenus open after 200 ms of hover.
 
