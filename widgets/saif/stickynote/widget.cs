@@ -12,9 +12,11 @@ using DeskWidgets.Widgets;
 // A pad of paper notes on the desktop.
 //
 // The first line of a sheet is its title; a line starting "- " is a bullet, and "[ ]" or "[x]" a
-// box you tick. Click the paper to write on it, click the stacked edges to turn to the next sheet,
-// and drag the curled corner to peel the top sheet off as a note of its own, dropped where you let
-// go. Nothing is fetched and nothing runs on a timer: the sheets live in the widget's own settings,
+// box you tick. Click the paper to write on it, hold the right button to draw on it, and double
+// click it to screw the sheet up and throw it in the bin. A pad -- the widget as it comes, and any
+// note given a second sheet -- also has a curled corner: drag it to peel the top sheet off as a
+// note of its own, dropped where you let go, and click the stacked edges to turn to the next sheet.
+// Nothing is fetched and nothing runs on a timer: the sheets live in the widget's own settings,
 // which is also the only file a backup carries.
 //
 // The in-place text box follows the Notes widget's approach, because a layered window cannot host
@@ -311,16 +313,28 @@ public sealed class StickyNote : CardWidget
         get { RectangleF r = PaperRect; return Math.Max(P(17), Math.Min(r.Width, r.Height) * 0.13f); }
     }
 
-    // What to draw now: the resting corner, unless a hand or an animation is moving it.
-    float PeelNow { get { return peeling || animAt != 0 ? Math.Max(0f, Math.Min(peelT, PeelGone)) : PeelRest; } }
+    // What to draw now: the resting corner, unless a hand or an animation is moving it. A note on
+    // its own has no corner at all -- see InPeelZone.
+    float PeelNow
+    {
+        get
+        {
+            if (peeling || animAt != 0) return Math.Max(0f, Math.Min(peelT, PeelGone));
+            return IsPad ? PeelRest : 0f;
+        }
+    }
 
     // How far a point is from the corner, measured along the diagonal. Halved, so the fold keeps
     // pace with the pointer instead of running away from it.
     float Along(Point p) { RectangleF r = PaperRect; return ((r.Right - p.X) + (r.Bottom - p.Y)) / 2f; }
 
+    // Only a pad peels. A note on its own has nothing under it to take a sheet off, and peeling it
+    // only ever moved it somewhere else, which dragging it does better -- so it is not offered: no
+    // curled corner, no gesture, and the fourth corner goes back to being a resize handle like the
+    // other three. Give the note another sheet and it is a pad again, corner and all.
     bool InPeelZone(Point p)
     {
-        if (editing || drawing || crushAt != 0) return false;
+        if (!IsPad || editing || drawing || crushAt != 0) return false;
         RectangleF r = PaperRect;
         float zone = Math.Max(PeelRest * 1.8f, P(34));
         return p.X >= r.Right - zone && p.Y >= r.Bottom - zone;
@@ -1355,7 +1369,7 @@ public sealed class StickyNote : CardWidget
                 Render();
             });
         menu.Add("New Sheet", NewSheet);
-        menu.Add("Peel This Sheet Off", delegate
+        if (IsPad) menu.Add("Peel This Sheet Off", delegate
         {
             if (animAt != 0 || crushAt != 0) return;
             StopDrawing();
