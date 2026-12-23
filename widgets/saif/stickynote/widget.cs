@@ -45,11 +45,15 @@ public sealed class StickyNote : CardWidget
     NoteEditor editor;
     bool editing;
 
-    bool peeling;        // the curl is under the pointer with the button down
-    Point peelFrom;
-    float peel;          // 0 flat, 1 far enough to come away
-    int snapAt;          // tick the snap-back began, 0 when idle
-    float snapFrom;
+    bool peeling;        // the corner is under the pointer with the button down
+    bool peelMoved;      // and has travelled far enough to be a drag rather than a click
+    float peelHold;      // keeps the fold where it was taken hold of, so it doesn't jump
+    float peelT;         // how far the fold has come from the corner, in pixels
+    Point lastMouse;     // where the pointer was last seen, so the corner can refuse a resize
+
+    int animAt;          // tick a fling or a snap back began, 0 when idle
+    float animFrom, animTo;
+    Action animDone;
 
     int crushAt;         // tick the crumple began, 0 when idle
     bool crushEnding;
@@ -165,22 +169,41 @@ public sealed class StickyNote : CardWidget
     float Inset { get { return P(10); } }
     float Radius { get { return P(3); } }
     float Inner { get { return P(14); } }
-    float Fold { get { return P(20) + peel * P(44); } }
 
     RectangleF PaperRect
     {
         get { float m = Inset; return new RectangleF(m, m, W - m * 2, H - m * 2 - P(3)); }
     }
 
-    RectangleF CurlRect
+    // ---- the fold ----
+    // Paper lifts along a line square to the corner's diagonal, so that is the whole model:
+    // x + y == PeelEdge - t, where t is how far the fold has travelled from the corner. 0 is
+    // flat, PeelRest is a corner a hand can get under, PeelGone is the sheet entirely turned
+    // over. Nothing Date Peel tears a page off this way; here it takes a sheet off a pad.
+    float PeelEdge { get { RectangleF r = PaperRect; return r.Right + r.Bottom; } }
+    float PeelGone { get { RectangleF r = PaperRect; return r.Width + r.Height; } }
+
+    float PeelRest
     {
-        get
-        {
-            RectangleF r = PaperRect;
-            float s = Math.Max(P(26), Fold);
-            return new RectangleF(r.Right - s, r.Bottom - s, s, s);
-        }
+        get { RectangleF r = PaperRect; return Math.Max(P(17), Math.Min(r.Width, r.Height) * 0.13f); }
     }
+
+    // What to draw now: the resting corner, unless a hand or an animation is moving it.
+    float PeelNow { get { return peeling || animAt != 0 ? Math.Max(0f, Math.Min(peelT, PeelGone)) : PeelRest; } }
+
+    // How far a point is from the corner, measured along the diagonal. Halved, so the fold keeps
+    // pace with the pointer instead of running away from it.
+    float Along(Point p) { RectangleF r = PaperRect; return ((r.Right - p.X) + (r.Bottom - p.Y)) / 2f; }
+
+    bool InPeelZone(Point p)
+    {
+        if (editing || crushAt != 0) return false;
+        RectangleF r = PaperRect;
+        float zone = Math.Max(PeelRest * 1.8f, P(34));
+        return p.X >= r.Right - zone && p.Y >= r.Bottom - zone;
+    }
+
+    int Next(int i) { int c = Count; return c <= 1 ? i : (i + 1) % c; }
 
     // The sheets underneath peek out above and to the left, so the curl keeps the other corner.
     RectangleF EdgeRect
@@ -273,14 +296,19 @@ public sealed class StickyNote : CardWidget
         }
 
         float crush = CrushProgress;
+        float thrown = crushAt == 0 ? 0f : Math.Max(0f, (crush - ThrowAt) / (1f - ThrowAt));
         if (crushAt != 0)
         {
-            // Screwed up: it tightens, turns and is tossed aside, all inside the card — a widget
-            // may only paint within its own window.
-            float eased = crush * crush;
-            g.TranslateTransform(centreX + eased * r.Width * 0.30f, centreY + eased * r.Height * 0.22f);
-            g.RotateTransform(215f * crush);
-            float s = 1f - 0.70f * crush;
+            // Paper screwed up stays where it is: it is the sheet that closes, not the hand that
+            // moves, so the crumple itself has no travel or spin in it — that is all in the shape
+            // (CrumpleShape). Only the throw moves, in the last quarter, and it stays inside the
+            // card, because a widget may paint nowhere but its own window.
+            float fly = thrown * thrown;
+            g.TranslateTransform(
+                centreX + fly * r.Width * 0.40f,
+                centreY + fly * r.Height * 0.30f - thrown * (1f - thrown) * r.Height * 0.55f);
+            g.RotateTransform(170f * fly);
+            float s = 1f - 0.40f * fly;
             g.ScaleTransform(s, s);
             g.TranslateTransform(-centreX, -centreY);
         }
@@ -294,91 +322,282 @@ public sealed class StickyNote : CardWidget
                 RectangleF back = r;
                 back.Offset(-P(2.6f) * i, -P(3f) * i);
                 Shadow(g, back, 0.45f);
-                using (var path = SheetPath(back, P(12)))
+                using (var path = RoundRect(back, Radius))
                 using (var b = new SolidBrush(i == 1 ? paper.Edge : paper.Fold))
                     g.FillPath(b, path);
             }
         }
 
-        // The sheet below shows through the cut corner while the top one is lifted.
-        if (total > 1 && peel > 0.01f && crushAt == 0)
-        {
-            float f = Fold;
-            using (var b = new SolidBrush(paper.Edge))
-                g.FillPolygon(b, new[]
-                {
-                    new PointF(r.Right - f, r.Bottom), new PointF(r.Right, r.Bottom - f), new PointF(r.Right, r.Bottom)
-                });
-        }
+        float t = crushAt != 0 ? 0f : PeelNow;
+        float fold = PeelEdge - t;
 
-        using (var path = crushAt != 0 && crush > 0.06f ? CrumplePath(r, crush) : SheetPath(r, Fold))
+        using (var path = crushAt != 0 && crush > 0.02f ? CrumplePath(r, crush) : RoundRect(r, Radius))
         {
-            Shadow(g, r, 1f + peel);
-            int alpha = crush > 0.75f ? (int)(255 * (1f - (crush - 0.75f) / 0.25f)) : 255;
+            // The shadow belongs to whatever shape is there now, which while it is being screwed
+            // up is a shrinking one.
+            Shadow(g, crushAt != 0 ? path.GetBounds() : r, 1f + t / Math.Max(1f, PeelRest * 3f));
+            int alpha = (int)(255 * (1f - thrown * thrown)); // it fades as it goes
             alpha = Math.Max(0, Math.Min(255, alpha));
-            using (var b = new SolidBrush(Fade(paper.Fill, alpha))) g.FillPath(b, path);
 
             GraphicsState inside = g.Save();
             g.SetClip(path, CombineMode.Intersect);
-            if (crushAt == 0) DrawSheet(g, paper, r, total);
-            else DrawCreases(g, paper, r, crush);
+
+            if (crushAt != 0)
+            {
+                using (var b = new SolidBrush(Fade(paper.Fill, alpha))) g.FillPath(b, path);
+                // It is still a sheet with writing on it while it buckles; the facets come up
+                // over the words rather than the words being switched off.
+                if (crush < 0.62f) DrawSheet(g, paper, r, total, TopSheet, false);
+                DrawCrumple(g, paper, r, crush, alpha);
+            }
+            else
+            {
+                // What the fold has uncovered: the next sheet of the pad, or, when this is the
+                // last one, the desk — which is simply nothing painted there.
+                if (total > 1)
+                {
+                    PointF[] lifted = Half(r, fold, false);
+                    if (lifted.Length > 2)
+                    {
+                        GraphicsState below = g.Save();
+                        Clip(g, lifted);
+                        using (var b = new SolidBrush(paper.Fill)) g.FillPath(b, path);
+                        // Its writing only once enough of it is showing to read.
+                        if (t > PeelRest * 1.8f) DrawSheet(g, paper, r, total, Next(TopSheet), false);
+                        g.Restore(below);
+                    }
+                }
+
+                // The sheet itself, as far as the fold.
+                PointF[] kept = Half(r, fold, true);
+                if (kept.Length > 2)
+                {
+                    GraphicsState above = g.Save();
+                    Clip(g, kept);
+                    using (var b = new SolidBrush(Fade(paper.Fill, alpha))) g.FillPath(b, path);
+                    DrawSheet(g, paper, r, total, TopSheet, true);
+                    g.Restore(above);
+                }
+
+                DrawFlap(g, paper, r, path, fold, t);
+            }
+
             g.Restore(inside);
         }
-
-        if (crushAt == 0) DrawCurl(g, paper, r);
 
         g.Restore(state);
     }
 
-    // A rounded sheet with the bottom right corner cut away, which is what makes the fold read as
-    // paper rather than a notch.
-    GraphicsPath SheetPath(RectangleF r, float fold)
+    // The part of the paper on one side of the fold, cut the way Sutherland and Hodgman do it:
+    // a few lines, and none of the special cases a rectangle crossed by a diagonal otherwise
+    // needs — it holds for a sheet of any shape the person drags it into.
+    static PointF[] Half(RectangleF r, float fold, bool keep)
     {
-        float d = Radius * 2;
-        var p = new GraphicsPath();
-        p.AddArc(r.X, r.Y, d, d, 180, 90);
-        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-        p.AddLine(r.Right, r.Y + Radius, r.Right, r.Bottom - fold);
-        p.AddLine(r.Right, r.Bottom - fold, r.Right - fold, r.Bottom);
-        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-        p.CloseFigure();
-        return p;
+        PointF[] corners =
+        {
+            new PointF(r.X, r.Y), new PointF(r.Right, r.Y), new PointF(r.Right, r.Bottom), new PointF(r.X, r.Bottom)
+        };
+        var side = keep ? 1f : -1f;
+        var inside = new List<PointF>(6);
+        for (int i = 0; i < corners.Length; i++)
+        {
+            PointF a = corners[i], b = corners[(i + 1) % corners.Length];
+            float da = (fold - a.X - a.Y) * side, db = (fold - b.X - b.Y) * side;
+            if (da >= 0f) inside.Add(a);
+            if ((da >= 0f) != (db >= 0f))
+            {
+                float k = da / (da - db);
+                inside.Add(new PointF(a.X + (b.X - a.X) * k, a.Y + (b.Y - a.Y) * k));
+            }
+        }
+        return inside.ToArray();
     }
 
-    // Corners and edge midpoints pulled towards the middle by different amounts: a square becomes
-    // something faceted, which is as close to crumpled paper as a few points get.
+    static void Clip(Graphics g, PointF[] area)
+    {
+        using (var path = new GraphicsPath())
+        {
+            path.AddPolygon(area);
+            g.SetClip(path, CombineMode.Intersect);
+        }
+    }
+
+    // The folded-back part: the sheet mirrored across the fold, which brings the paper's own
+    // corner rounding back as the flap's free tip, with the shade it throws just beyond it.
+    void DrawFlap(Graphics g, Paper paper, RectangleF r, GraphicsPath sheet, float fold, float t)
+    {
+        if (t < 1f) return;
+        GraphicsState state = g.Save();
+        PointF[] kept = Half(r, fold, true);
+        if (kept.Length > 2) Clip(g, kept);
+
+        using (var flap = (GraphicsPath)sheet.Clone())
+        using (var mirror = new Matrix(0f, -1f, -1f, 0f, fold, fold)) // (x, y) -> (fold - y, fold - x)
+        {
+            flap.Transform(mirror);
+
+            float d = P(1.2f);
+            using (var shade = new SolidBrush(Color.FromArgb(20, 0, 0, 0)))
+                for (int i = 4; i >= 1; i--)
+                    using (var cast = (GraphicsPath)flap.Clone())
+                    using (var away = new Matrix())
+                    {
+                        away.Translate(-i * d, -i * d);
+                        cast.Transform(away);
+                        g.FillPath(shade, cast);
+                    }
+
+            var tip = new PointF(fold - r.Bottom, fold - r.Right); // the corner, mirrored
+            using (var paint = new LinearGradientBrush(tip, new PointF(tip.X + t / 2f, tip.Y + t / 2f), Lift(paper.Fill), paper.Fold))
+            {
+                paint.WrapMode = WrapMode.TileFlipXY;
+                g.FillPath(paint, flap);
+            }
+        }
+        g.Restore(state);
+    }
+
+    // The back of the paper where it has lifted: the same colour with more light on it.
+    static Color Lift(Color c)
+    {
+        return Color.FromArgb(c.A, c.R + (255 - c.R) * 22 / 100, c.G + (255 - c.G) * 22 / 100, c.B + (255 - c.B) * 22 / 100);
+    }
+
+    // ---- screwing it up ----
+    // Taken frame by frame off a real sheet being crumpled. The surprise is the first half: the
+    // outline hardly moves (216 px wide to 180) while the area inside it falls by two fifths.
+    // Paper buckles before it closes — it bites inwards at nearly full size, and the corners
+    // that have not been bitten yet are what stick out — and only then does it collapse, to an
+    // eighth of its width, by which point it is round rather than oblong (1.64 wide-to-tall
+    // becomes 1.08) and solid again. It does not travel and it does not spin: it shuts where it
+    // lies. These are the measured widths, evenly spaced across the crumple.
+    static readonly float[] CrushWidth = { 1.00f, 0.99f, 0.92f, 0.83f, 0.56f, 0.25f, 0.16f, 0.13f, 0.12f };
+
+    // How deep the paper is bitten at each of sixteen points round the outline. Runs of similar
+    // numbers, not alternating ones: paper folds in a few big lobes, and anything evenly in and
+    // out makes a star, which is the one shape crumpled paper never is.
+    static readonly float[] CrushBite =
+    {
+        0.10f, 0.22f, 0.38f, 0.31f, 0.12f, 0.05f, 0.17f, 0.34f,
+        0.43f, 0.27f, 0.09f, 0.14f, 0.29f, 0.40f, 0.21f, 0.07f
+    };
+
+    // Which way each facet turns: towards the light at 1, into shadow at -1.
+    static readonly float[] CrushFacet =
+    {
+        0.9f, -0.5f, 0.3f, 1.0f, -0.8f, 0.2f, -0.3f, 0.7f,
+        -1.0f, 0.4f, 0.8f, -0.6f, 0.1f, -0.9f, 0.5f, -0.2f
+    };
+
+    const float ThrowAt = 0.74f; // the sheet is a ball by here; the rest is the throw
+
+    static float CrushedWidth(float c)
+    {
+        float f = Math.Max(0f, Math.Min(1f, c)) * (CrushWidth.Length - 1);
+        int i = (int)f;
+        if (i >= CrushWidth.Length - 1) return CrushWidth[CrushWidth.Length - 1];
+        return CrushWidth[i] + (CrushWidth[i + 1] - CrushWidth[i]) * (f - i);
+    }
+
+    // A point on the sheet's own outline, u of the way round it.
+    static PointF OnEdge(RectangleF r, float u)
+    {
+        float w = r.Width, h = r.Height;
+        float d = (u - (float)Math.Floor(u)) * (w + h) * 2f;
+        if (d < w) return new PointF(r.X + d, r.Y);
+        d -= w;
+        if (d < h) return new PointF(r.Right, r.Y + d);
+        d -= h;
+        if (d < w) return new PointF(r.Right - d, r.Bottom);
+        return new PointF(r.X, r.Bottom - (d - w));
+    }
+
+    // The outline part way through the crumple: the sheet's own edge, bitten inwards, melting
+    // towards a ball as it closes. Never outside the sheet — paper has nowhere else to go.
+    static PointF[] CrumpleShape(RectangleF r, float c, float scale)
+    {
+        int n = CrushBite.Length;
+        float cx = r.X + r.Width / 2f, cy = r.Y + r.Height / 2f;
+        float width = CrushedWidth(c);
+        float ragged = Math.Min(1f, c * 3.5f) * (0.45f + 0.55f * (float)Math.Sin(Math.PI * Math.Min(1f, c / 0.95f)));
+        float round = Math.Max(0f, Math.Min(1f, (c - 0.3f) / 0.5f));
+        float ball = Math.Min(r.Width, r.Height) / 2f;
+        var pts = new PointF[n];
+        for (int i = 0; i < n; i++)
+        {
+            PointF e = OnEdge(r, (i + 0.5f) / n);
+            float ex = e.X - cx, ey = e.Y - cy;
+            float len = (float)Math.Sqrt(ex * ex + ey * ey);
+            if (len < 0.001f) len = 1f;
+            float px = ex + (ex / len * ball - ex) * round;
+            float py = ey + (ey / len * ball - ey) * round;
+            float pull = width * (1f - ragged * CrushBite[i]) * scale;
+            pts[i] = new PointF(cx + px * pull, cy + py * pull);
+        }
+        return pts;
+    }
+
     static GraphicsPath CrumplePath(RectangleF r, float c)
     {
-        float[] pull = { 0.10f, 0.28f, 0.07f, 0.22f, 0.15f, 0.31f, 0.09f, 0.24f };
-        var pts = new PointF[8];
-        float cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2;
-        PointF[] around =
-        {
-            new PointF(r.X, r.Y), new PointF(cx, r.Y), new PointF(r.Right, r.Y), new PointF(r.Right, cy),
-            new PointF(r.Right, r.Bottom), new PointF(cx, r.Bottom), new PointF(r.X, r.Bottom), new PointF(r.X, cy)
-        };
-        for (int i = 0; i < 8; i++)
-        {
-            float k = pull[i] * c;
-            pts[i] = new PointF(around[i].X + (cx - around[i].X) * k, around[i].Y + (cy - around[i].Y) * k);
-        }
         var p = new GraphicsPath();
-        p.AddPolygon(pts);
+        p.AddPolygon(CrumpleShape(r, c, 1f));
         return p;
     }
 
-    void DrawCreases(Graphics g, Paper paper, RectangleF r, float c)
+    static Color Mix(Color a, Color b, float k)
     {
-        if (c < 0.12f) return;
-        float cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2;
-        int alpha = (int)(70 * Math.Min(1f, c * 1.6f));
-        using (var pen = new Pen(Fade(paper.Fold, alpha), Math.Max(1f, P(1.2f))))
+        if (k < 0f) k = 0f;
+        if (k > 1f) k = 1f;
+        return Color.FromArgb(a.A,
+            a.R + (int)((b.R - a.R) * k), a.G + (int)((b.G - a.G) * k), a.B + (int)((b.B - a.B) * k));
+    }
+
+    // What makes it read as paper rather than a shrinking blob: facets between the outline and a
+    // ring of folds inside it, each catching the light its own way, coming up over the writing as
+    // the sheet closes. Not a fan from the middle, which only ever looks like a pinwheel.
+    void DrawCrumple(Graphics g, Paper paper, RectangleF r, float c, int alpha)
+    {
+        PointF[] edge = CrumpleShape(r, c, 1f);
+        int n = edge.Length;
+        float cx = r.X + r.Width / 2f, cy = r.Y + r.Height / 2f;
+        var folds = new PointF[n];
+        for (int i = 0; i < n; i++)
+        {
+            PointF a = edge[i], b = edge[(i + 1) % n];
+            float mx = (a.X + b.X) / 2f - cx, my = (a.Y + b.Y) / 2f - cy;
+            float k = 0.44f + 0.16f * CrushFacet[i];
+            folds[i] = new PointF(cx + mx * k, cy + my * k);
+        }
+
+        int deep = (int)(alpha * Math.Max(0f, Math.Min(1f, (c - 0.05f) / 0.45f)));
+        if (deep <= 0) return;
+
+        // Paper in a fold is properly dark, not a shade off: the video's white sheet goes to a
+        // deep grey in the creases, so the dark facets go past the paper's own fold colour.
+        Color light = Mix(paper.Fill, Color.White, 0.42f);
+        Color dark = Mix(paper.Fold, Color.Black, 0.26f);
+
+        using (var b = new SolidBrush(Color.FromArgb(deep, Mix(paper.Fill, dark, 0.35f))))
+            g.FillPolygon(b, folds);
+
+        for (int i = 0; i < n; i++)
+        {
+            float v = CrushFacet[i];
+            Color face = v >= 0f ? Mix(paper.Fill, light, v) : Mix(paper.Fill, dark, -v);
+            using (var b = new SolidBrush(Color.FromArgb(deep, face)))
+            {
+                g.FillPolygon(b, new[] { edge[i], edge[(i + 1) % n], folds[i] });
+                g.FillPolygon(b, new[] { folds[(i + n - 1) % n], edge[i], folds[i] });
+            }
+        }
+
+        int ink = (int)(deep * 0.22f);
+        if (ink <= 0) return;
+        using (var pen = new Pen(Fade(paper.Fold, ink), Math.Max(1f, P(1f))))
         {
             pen.StartCap = LineCap.Round;
             pen.EndCap = LineCap.Round;
-            g.DrawLine(pen, r.X + r.Width * 0.22f, r.Y + r.Height * 0.30f, cx, cy);
-            g.DrawLine(pen, cx, cy, r.Right - r.Width * 0.18f, r.Y + r.Height * 0.62f);
-            g.DrawLine(pen, r.X + r.Width * 0.30f, r.Bottom - r.Height * 0.24f, cx, cy);
+            for (int i = 0; i < n; i++) g.DrawLine(pen, folds[i], edge[i]);
         }
     }
 
@@ -398,33 +617,21 @@ public sealed class StickyNote : CardWidget
         }
     }
 
-    // The lifted corner: the triangle folded back over its own diagonal, which is where a dog-ear
-    // puts it, with the tip drawn further in as the corner comes up.
-    void DrawCurl(Graphics g, Paper paper, RectangleF r)
+    // live is the sheet you can reach: the one whose boxes can be ticked and whose words the
+    // text box takes over while it is open. The sheet below the fold is drawn the same way.
+    void DrawSheet(Graphics g, Paper paper, RectangleF r, int total, int idx, bool live)
     {
-        float f = Fold;
-        float lift = peel * f * 0.35f;
-        var flap = new[]
+        if (live)
         {
-            new PointF(r.Right - f, r.Bottom),
-            new PointF(r.Right, r.Bottom - f),
-            new PointF(r.Right - f - lift, r.Bottom - f - lift)
-        };
-        using (var b = new SolidBrush(paper.Fold)) g.FillPolygon(b, flap);
-        using (var pen = new Pen(Color.FromArgb(45, 0, 0, 0), Math.Max(1f, P(0.8f))))
-            g.DrawLine(pen, flap[0], flap[1]);
-    }
-
-    void DrawSheet(Graphics g, Paper paper, RectangleF r, int total)
-    {
-        boxes.Clear();
-        boxLines.Clear();
+            boxes.Clear();
+            boxLines.Clear();
+        }
 
         float pad = Inner;
         float x = r.X + pad, right = r.Right - pad;
         float width = right - x;
         float stampH = P(13);
-        float bottom = r.Bottom - pad - (total > 1 || GetEdited(TopSheet) > 0 ? stampH : 0);
+        float bottom = r.Bottom - pad - (total > 1 || GetEdited(idx) > 0 ? stampH : 0);
         float y = r.Y + pad * 0.8f;
 
         Font body = InkFont(13.5f, false, false);
@@ -437,11 +644,17 @@ public sealed class StickyNote : CardWidget
                 for (float ly = y + lineH * 1.9f; ly < bottom; ly += lineH)
                     g.DrawLine(pen, x, ly, right, ly);
 
-        string text = Sample ? SampleText : GetNote(TopSheet);
-        if (text.Trim().Length == 0)
+        string text = Sample ? SampleText : GetNote(idx);
+        if (live && editing)
+        {
+            // Nothing: the text box lying over the sheet has the words while it is open, and
+            // drawing them here as well shows two sets of letters, at two different spacings,
+            // through its clear background.
+        }
+        else if (text.Trim().Length == 0)
         {
             using (var b = new SolidBrush(Fade(paper.Ink, 115)))
-                g.DrawString(editing ? "" : "Click to write…", body, b, x, y);
+                g.DrawString("Click to write…", body, b, x, y);
         }
         else
         {
@@ -482,8 +695,11 @@ public sealed class StickyNote : CardWidget
                                 new PointF(box.X + s * 0.84f, box.Y + s * 0.20f)
                             });
                         }
-                    boxes.Add(box);
-                    boxLines.Add(i);
+                    if (live)
+                    {
+                        boxes.Add(box);
+                        boxLines.Add(i);
+                    }
                     indent = s + P(6);
                     raw = raw.Substring(3).TrimStart();
                 }
@@ -502,8 +718,8 @@ public sealed class StickyNote : CardWidget
         // Which sheet this is, and when it was last written on.
         string stamp = "";
         if (total > 1)
-            stamp = (TopSheet + 1).ToString(CultureInfo.InvariantCulture) + " of " + total.ToString(CultureInfo.InvariantCulture);
-        long ticks = GetEdited(TopSheet);
+            stamp = (idx + 1).ToString(CultureInfo.InvariantCulture) + " of " + total.ToString(CultureInfo.InvariantCulture);
+        long ticks = GetEdited(idx);
         if (ticks > 0)
         {
             var t = new DateTime(ticks);
@@ -551,16 +767,33 @@ public sealed class StickyNote : CardWidget
 
     float CrushProgress
     {
-        get { return crushAt == 0 ? 0f : Math.Min(1f, (Ticks() - crushAt) / 760f); }
+        get { return crushAt == 0 ? 0f : Math.Min(1f, (Ticks() - crushAt) / 1150f); }
+    }
+
+    // A fling to a given fold, and what to do once it lands.
+    void Fling(float from, float to, Action done)
+    {
+        animFrom = from;
+        animTo = to;
+        animAt = Ticks();
+        animDone = done;
+        Render();
     }
 
     void StepAnimations()
     {
-        if (snapAt != 0)
+        if (animAt != 0)
         {
-            float t = Math.Min(1f, (Ticks() - snapAt) / 220f);
-            peel = snapFrom * (1f - t * (2f - t)); // eases out, the same curve the app uses
-            if (t >= 1f) { peel = 0f; snapAt = 0; }
+            float p = Math.Min(1f, (Ticks() - animAt) / 280f);
+            peelT = animFrom + (animTo - animFrom) * (1f - (1f - p) * (1f - p) * (1f - p));
+            if (p >= 1f)
+            {
+                animAt = 0;
+                Action done = animDone;
+                animDone = null;
+                // Off the back of a paint: let this frame finish before a widget comes or goes.
+                if (done != null) BeginInvoke(done);
+            }
         }
 
         if (crushAt != 0 && !crushEnding && CrushProgress >= 1f)
@@ -585,17 +818,21 @@ public sealed class StickyNote : CardWidget
     protected override int NextFrameDelay()
     {
         if (!IsHandleCreated) return -1;
-        if (snapAt != 0 || (crushAt != 0 && !crushEnding)) return 16;
+        if (animAt != 0 || (crushAt != 0 && !crushEnding)) return 16;
         return -1;
     }
 
     // ---- the mouse ----
     // Hit tests ignore the lean: a degree or two moves these by a pixel or two, and a hand reaching
     // for a corner is not that exact.
+    // The corner takes the hand before the window does. CornerAt asks CanResize on every move,
+    // so refusing it over that corner takes away one resize handle and leaves the other three.
+    protected override bool CanResize { get { return !editing && crushAt == 0 && !InPeelZone(lastMouse); } }
+
     protected override bool IsButton(Point p)
     {
         if (editing || crushAt != 0) return false;
-        if (CurlRect.Contains(p)) return true;
+        if (InPeelZone(p)) return true;
         if (Count > 1 && EdgeRect.Contains(p)) return true;
         for (int i = 0; i < boxes.Count; i++)
             if (Grow(boxes[i], P(5)).Contains(p)) return true;
@@ -604,27 +841,40 @@ public sealed class StickyNote : CardWidget
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
-        if (e.Button == MouseButtons.Left && !editing && crushAt == 0 && CurlRect.Contains(e.Location))
+        lastMouse = e.Location;
+        if (e.Button == MouseButtons.Left && animAt == 0 && InPeelZone(e.Location))
         {
             peeling = true;
-            peelFrom = e.Location;
-            peel = 0f;
-            snapAt = 0;
-            Capture = true; // the pointer leaves the paper long before the sheet comes away
-        }
+            peelMoved = false;
+            peelT = PeelRest;
+            peelHold = PeelRest - Along(e.Location);
+            Capture = true; // the pointer leaves the paper long before the sheet does
+            return;         // and this is neither a window drag nor a resize, so the base
+        }                   // never hears about it
         base.OnMouseDown(e);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
-        if (peeling)
+        lastMouse = e.Location;
+        if (!peeling) { base.OnMouseMove(e); return; }
+
+        float gone = PeelGone;
+        float t = Math.Max(PeelRest * 0.6f, Math.Min(gone, Along(e.Location) + peelHold));
+        if (Math.Abs(t - peelT) >= 0.4f) { peelT = t; Render(); }
+        if (!peelMoved && t > PeelRest + Math.Max(SystemInformation.DragSize.Width, SystemInformation.DragSize.Height))
+            peelMoved = true;
+
+        // Pulled right across the sheet: it comes away now, with the hand still down, so the
+        // note carries on to wherever that hand is going.
+        if (peelMoved && t >= gone * 0.55f)
         {
-            float travelled = (peelFrom.X - e.X) + (peelFrom.Y - e.Y);
-            float t = Math.Max(0f, Math.Min(1f, travelled / P(80)));
-            if (Math.Abs(t - peel) > 0.004f) { peel = t; Render(); }
-            return; // the base would hand this to the window drag
+            peeling = false;
+            peelMoved = false;
+            Capture = false;
+            peelT = PeelRest;
+            Peel(Cursor.Position, true);
         }
-        base.OnMouseMove(e);
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
@@ -633,18 +883,16 @@ public sealed class StickyNote : CardWidget
         {
             peeling = false;
             Capture = false;
-            if (peel > 0.5f)
+            float from = peelT;
+            // Let go past the turn of the sheet, or clicked without dragging at all: it finishes
+            // the fold on its own. Short of that it falls back flat.
+            if (!peelMoved || from > PeelGone * 0.3f)
             {
-                Peel(Cursor.Position, true);
-                peel = 0f;
-                Render();
+                Point drop = peelMoved ? Cursor.Position
+                    : new Point(Left + Width / 2 + (int)(Width * 1.05f), Top + Height / 2 + (int)(Height * 0.25f));
+                Fling(from, PeelGone, delegate { peelT = PeelRest; Peel(drop, false); });
             }
-            else
-            {
-                snapFrom = peel;
-                snapAt = Ticks();
-                Render();
-            }
+            else Fling(from, PeelRest, null);
             return; // a peel is not a click: don't open the text box as well
         }
         base.OnMouseUp(e);
@@ -652,11 +900,10 @@ public sealed class StickyNote : CardWidget
 
     protected override void OnWidgetClick(Point p)
     {
-        if (crushAt != 0) return;
+        if (crushAt != 0 || animAt != 0) return;
         for (int i = 0; i < boxes.Count; i++)
             if (Grow(boxes[i], P(5)).Contains(p)) { Toggle(boxLines[i]); return; }
         if (Count > 1 && EdgeRect.Contains(p)) { Turn(1); return; }
-        if (CurlRect.Contains(p)) { Peel(Cursor.Position, false); return; }
         BeginEdit();
     }
 
@@ -736,6 +983,12 @@ public sealed class StickyNote : CardWidget
     {
         menu.Add("Write on This Sheet", BeginEdit);
         menu.Add("New Sheet", NewSheet);
+        menu.Add("Peel This Sheet Off", delegate
+        {
+            if (animAt != 0 || crushAt != 0) return;
+            Point drop = new Point(Left + Width / 2 + (int)(Width * 1.05f), Top + Height / 2 + (int)(Height * 0.25f));
+            Fling(PeelRest, PeelGone, delegate { peelT = PeelRest; Peel(drop, false); });
+        });
         if (Count > 1)
         {
             menu.Add("Next Sheet", delegate { Turn(1); });
