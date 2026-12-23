@@ -59,6 +59,7 @@ namespace DeskWidgets
             menu.AddSeparator();
             menu.Add("Select Widgets…", delegate { Arrange.Enter(this); });
             menu.AddCheck("Lock Position", Locked, delegate { Settings.Set("locked", !Locked); FlashLock(); });
+            menu.AddCheck("Always on Top", OnTop, delegate { Settings.Set("topmost", !OnTop); ApplyTopMost(); });
             var opacity = menu.AddSubmenu("Opacity");
             foreach (int pct in new[] { 100, 85, 70, 50 })
             {
@@ -76,6 +77,34 @@ namespace DeskWidgets
 
         protected bool Locked { get { return Settings.GetBool("locked", false); } }
         int OpacityPercent { get { return Math.Max(10, Math.Min(100, Settings.GetInt("opacity", 100))); } }
+
+        // Widgets live on the desktop, under every app window. "Always on Top" lifts one out of that
+        // layer for as long as it's wanted in sight — a note being worked from, a timer running down.
+        bool OnTop { get { return Settings.GetBool("topmost", false); } }
+
+        // Applies that choice to the window. A window owned by a window that is not itself topmost
+        // cannot be topmost — Windows drops the request without a word — and every widget is owned
+        // by the desktop (CreateHandle) so that Win+D raises it with the desktop instead of burying
+        // it. So a widget on top lets go of that owner, and takes it back when it sinks again.
+        // Sinking needs no SetWindowPos of its own: the z-order change Windows sends when TopMost
+        // drops goes through WM_WINDOWPOSCHANGING below, which returns it to the bottom.
+        void ApplyTopMost()
+        {
+            if (!IsHandleCreated) return; // CreateHandle applies it
+            bool on = OnTop;
+            if (on)
+            {
+                Native.SetOwner(Handle, IntPtr.Zero);
+                if (!TopMost) TopMost = true;
+            }
+            else
+            {
+                if (TopMost) TopMost = false;
+                IntPtr progman = Native.FindWindow("Progman", null);
+                if (progman != IntPtr.Zero) Native.SetOwner(Handle, progman);
+            }
+            Render();
+        }
 
         // For arrange mode, which works on several widgets at once. Internal on purpose: community
         // widgets neither see nor override these, so PluginApi.Version stays where it is.
@@ -295,6 +324,11 @@ namespace DeskWidgets
         protected override void CreateHandle()
         {
             base.CreateHandle();
+            if (OnTop)
+            {
+                ApplyTopMost(); // one set to stay on top takes no owner: see ApplyTopMost
+                return;
+            }
             IntPtr progman = Native.FindWindow("Progman", null);
             if (progman != IntPtr.Zero) Native.SetOwner(Handle, progman);
         }
@@ -326,6 +360,9 @@ namespace DeskWidgets
 
         bool ComputeCovered()
         {
+            // Nothing app-made is in front of a widget that stays on top, so the test below — which
+            // assumes every visible window covers us — would stop an animation that is plainly running.
+            if (OnTop) return false;
             var mine = new Rectangle(Location, Size);
             if (mine.Width <= 0 || mine.Height <= 0) return false;
             uint myPid = MyPid;
@@ -460,9 +497,10 @@ namespace DeskWidgets
             {
                 // Pin to the bottom of the z-order: we live on the desktop, under apps. Only rewrite
                 // real z-order changes; plain moves and resizes pass through untouched, so several
-                // widgets never fight over the bottom slot.
+                // widgets never fight over the bottom slot. A widget set to stay on top is exempt —
+                // that setting exists to leave this layer.
                 var wp = (Native.WINDOWPOS)System.Runtime.InteropServices.Marshal.PtrToStructure(m.LParam, typeof(Native.WINDOWPOS));
-                if ((wp.flags & Native.SWP_NOZORDER) == 0 && wp.hwndInsertAfter != Native.HWND_BOTTOM)
+                if ((wp.flags & Native.SWP_NOZORDER) == 0 && !OnTop && wp.hwndInsertAfter != Native.HWND_BOTTOM)
                 {
                     wp.hwndInsertAfter = Native.HWND_BOTTOM;
                     System.Runtime.InteropServices.Marshal.StructureToPtr(wp, m.LParam, false);
