@@ -369,7 +369,11 @@ widgets/you/greeting/meta.json
         <div class="t-reduced"><code>DataDir</code> (the app data folder),
         <code>Protect(plain)</code> / <code>Unprotect(stored)</code> for DPAPI encryption,
         <code>CalendarEvents</code> and <code>CalendarChanged</code> for shared
-        calendar data.</div></div></div>
+        calendar data. With <code>api_version 4</code>:
+        <code>AddWidget(typeId, center, followCursor, seed)</code> puts another widget on the
+        desktop, where <code>seed</code> writes its settings before it is built and
+        <code>followCursor</code> leaves it under the pointer; <code>RemoveWidget(widget)</code>
+        takes one off, and a widget may pass itself to either.</div></div></div>
     </div>
 
     <p style="margin-top:40px">Have questions? Open an issue at
