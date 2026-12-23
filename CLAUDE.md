@@ -168,7 +168,7 @@ and not committed: `.github/workflows/pages.yml` builds it on every publish, and
 
 A widget is added or updated by pull request, and merging it is the review. The rules for a
 widget are in `tools/widget-rules.mjs`, used by both the gallery build and the pull request
-check (`.github/workflows/widgets.yml`): a contributor changes only the author folder whose
+check (`.github/workflows/widget-pr.yml`): a contributor changes only the author folder whose
 `author.json` names their GitHub account, `version` goes up by one exactly when `widget.cs`
 changes, and the widget compiles against the app built from `main`. That workflow runs on
 `pull_request_target` and treats the pull request as data; never add a step to it that checks
