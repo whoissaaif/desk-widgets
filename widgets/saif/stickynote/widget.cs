@@ -72,6 +72,11 @@ public sealed class StickyNote : CardWidget
         get { Paper p; return Papers.TryGetValue(Face, out p) ? p : Papers["canary"]; }
     }
 
+    // How big the writing is. Everything on the sheet is laid out from the line height, so the
+    // boxes, the bullets, the ruled lines and the text box all follow this one number.
+    string TextSize { get { string v = Settings.Get("textsize", "medium"); return v == "small" || v == "large" ? v : "medium"; } }
+    float TextPt { get { string v = TextSize; return v == "small" ? 11.5f : v == "large" ? 16.5f : 13.5f; } }
+
     // Nearly transparent rather than nothing: the paper is drawn inside the card, and the window's
     // own corners have to keep taking the mouse for moving, resizing and the menu.
     protected override Color CardBackground(Palette pal) { return Color.FromArgb(1, 0, 0, 0); }
@@ -313,11 +318,12 @@ public sealed class StickyNote : CardWidget
             g.TranslateTransform(-centreX, -centreY);
         }
 
-        // The sheets below, as paper edges.
-        if (total > 1 && crushAt == 0)
+        // The pad never runs out — peel the last sheet and a blank one is under it — so the paper
+        // edges show whether or not anything is written on them, and a corner coming up uncovers
+        // paper rather than a hole in the desk.
+        if (crushAt == 0)
         {
-            int edges = Math.Min(2, total - 1);
-            for (int i = edges; i >= 1; i--)
+            for (int i = 2; i >= 1; i--)
             {
                 RectangleF back = r;
                 back.Offset(-P(2.6f) * i, -P(3f) * i);
@@ -352,20 +358,17 @@ public sealed class StickyNote : CardWidget
             }
             else
             {
-                // What the fold has uncovered: the next sheet of the pad, or, when this is the
-                // last one, the desk — which is simply nothing painted there.
-                if (total > 1)
+                // What the fold has uncovered: the next sheet of the pad — always paper, never
+                // the desk, because there is always another sheet.
+                PointF[] lifted = Half(r, fold, false);
+                if (lifted.Length > 2)
                 {
-                    PointF[] lifted = Half(r, fold, false);
-                    if (lifted.Length > 2)
-                    {
-                        GraphicsState below = g.Save();
-                        Clip(g, lifted);
-                        using (var b = new SolidBrush(paper.Fill)) g.FillPath(b, path);
-                        // Its writing only once enough of it is showing to read.
-                        if (t > PeelRest * 1.8f) DrawSheet(g, paper, r, total, Next(TopSheet), false);
-                        g.Restore(below);
-                    }
+                    GraphicsState below = g.Save();
+                    Clip(g, lifted);
+                    using (var b = new SolidBrush(paper.Fill)) g.FillPath(b, path);
+                    // Its writing, once enough of it is showing to be read.
+                    if (total > 1 && t > PeelRest * 1.8f) DrawSheet(g, paper, r, total, Next(TopSheet), false);
+                    g.Restore(below);
                 }
 
                 // The sheet itself, as far as the fold.
@@ -634,9 +637,10 @@ public sealed class StickyNote : CardWidget
         float bottom = r.Bottom - pad - (total > 1 || GetEdited(idx) > 0 ? stampH : 0);
         float y = r.Y + pad * 0.8f;
 
-        Font body = InkFont(13.5f, false, false);
-        Font bodyDone = InkFont(13.5f, false, true);
-        Font title = InkFont(13.5f, true, false);
+        float pt = TextPt;
+        Font body = InkFont(pt, false, false);
+        Font bodyDone = InkFont(pt, false, true);
+        Font title = InkFont(pt, true, false);
         float lineH = body.GetHeight(g);
 
         if (Ruled)
@@ -914,6 +918,7 @@ public sealed class StickyNote : CardWidget
         long edited = GetEdited(TopSheet);
         string face = Face;
         bool hand = Hand, ruled = Ruled, tilt = Tilted;
+        string size = TextSize;
         int scale = Settings.GetInt("scale", 100), opacity = Settings.GetInt("opacity", 100);
         int cw = Settings.GetInt("custom_w", 0), ch = Settings.GetInt("custom_h", 0);
 
@@ -928,6 +933,7 @@ public sealed class StickyNote : CardWidget
             s.Set("hand", hand);
             s.Set("ruled", ruled);
             s.Set("tilt", tilt);
+            if (size != "medium") s.Set("textsize", size);
             if (scale != 100) s.Set("scale", scale);
             if (opacity != 100) s.Set("opacity", opacity);
             if (cw > 0 && ch > 0) { s.Set("custom_w", cw); s.Set("custom_h", ch); }
@@ -966,7 +972,8 @@ public sealed class StickyNote : CardWidget
         RectangleF a = TextArea;
         var screen = new Rectangle(Left + (int)a.X, Top + (int)a.Y, (int)a.Width, (int)a.Height);
         int idx = TopSheet;
-        editor = new NoteEditor(screen, GetNote(idx).Replace("\n", "\r\n"), InkFont(13.5f, false, false), Sheet.Ink);
+        Paper paper = Sheet;
+        editor = new NoteEditor(screen, GetNote(idx).Replace("\n", "\r\n"), InkFont(TextPt, false, false), paper.Ink, paper.Fill);
         editor.Done += delegate(string text)
         {
             editor = null;
@@ -999,10 +1006,22 @@ public sealed class StickyNote : CardWidget
         style.AddChoice("Handwriting", Hand, delegate { Settings.Set("hand", true); Changed(); });
         style.AddChoice("Plain", !Hand, delegate { Settings.Set("hand", false); Changed(); });
         style.AddSeparator();
+        string size = TextSize;
+        style.AddChoice("Small Text", size == "small", delegate { SetSize("small"); });
+        style.AddChoice("Medium Text", size == "medium", delegate { SetSize("medium"); });
+        style.AddChoice("Large Text", size == "large", delegate { SetSize("large"); });
+        style.AddSeparator();
         style.AddCheck("Ruled Lines", Ruled, delegate { Settings.Set("ruled", !Ruled); Render(); });
         style.AddCheck("Tilt", Tilted, delegate { Settings.Set("tilt", !Tilted); Render(); });
 
         menu.AddDestructive(Count > 1 ? "Screw This Sheet Up" : "Screw It Up", Crush);
+    }
+
+    void SetSize(string size)
+    {
+        if (editor != null) editor.Close(); // it is laid out in the old size
+        Settings.Set("textsize", size);
+        Changed();
     }
 
     protected override void Changed()
@@ -1048,20 +1067,22 @@ public sealed class StickyNote : CardWidget
         bool finished, menuOpen;
         public event Action<string> Done;
 
-        public NoteEditor(Rectangle screenRect, string text, Font font, Color fore)
+        // It is the paper's own colour, not a transparency key. A key keeps only the pixels that
+        // differ from it, and ClearType draws a 1 px handwritten stroke almost entirely out of its
+        // coloured fringes — so keying away the near-white body left blue, spidery letters where
+        // black ones had been. Over the sheet's own text area, paper-coloured is invisible anyway.
+        public NoteEditor(Rectangle screenRect, string text, Font font, Color fore, Color back)
         {
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
             Bounds = screenRect;
-            Color key = fore.GetBrightness() > 0.5f ? Color.FromArgb(1, 1, 1) : Color.FromArgb(254, 254, 254);
-            TransparencyKey = key;
-            BackColor = key;
+            BackColor = back;
             box = new NoteBox
             {
                 Multiline = true, AcceptsReturn = true, WordWrap = true, ScrollBars = ScrollBars.None,
-                BorderStyle = BorderStyle.None, BackColor = key, ForeColor = fore, Font = font,
+                BorderStyle = BorderStyle.None, BackColor = back, ForeColor = fore, Font = font,
                 Dock = DockStyle.Fill, Text = text
             };
             box.ContextMenuRequested = delegate(Point p)
